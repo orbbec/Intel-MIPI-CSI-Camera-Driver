@@ -1,3 +1,3 @@
-# Intel ARL Camera Driver
+# Intel PTL Camera Driver
 
-This branch is for the MIPI CSI camera driver for the Intel ARL platform.
+The `PTL` branch is for the MIPI CSI camera driver for Intel Panther Lake (PTL) platforms with Intel IPU7.
