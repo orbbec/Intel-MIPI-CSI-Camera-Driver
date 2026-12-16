@@ -1,0 +1,12 @@
+G300_PACKAGE_README_CN.md
+build_all.sh
+copy_to_target_intel.sh
+copy_to_target_intel_nomtd.sh
+lib/common.sh
+lib/platforms/ptl.conf
+lib/ptl-base
+lib/ptl-tools.list
+lib/versions.conf
+make_package_g300_driver.sh
+reconnect.sh
+setup_build_env.sh
