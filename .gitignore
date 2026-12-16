@@ -1,0 +1,2 @@
+# Local Intel source checkout and build artifacts
+/src/patch/*/intel-ptl/
