@@ -2,7 +2,9 @@
 
 [English](README.md)
 
-本分支适用于 Intel Panther Lake（PTL）IPU7 平台上的 Orbbec G300 系列相机。
+本分支适用于 Intel Panther Lake（PTL）IPU7 平台上的 Orbbec 系列相机。
+
+当前支持的相机型号包括 Gemini 335Lg 和 Gemini 305G。
 
 | Linux 内核系列 | 直接安装 | 从源码编译 |
 | --- | --- | --- |

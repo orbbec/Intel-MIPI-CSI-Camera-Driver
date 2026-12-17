@@ -2,7 +2,9 @@
 
 [简体中文](README_CN.md)
 
-This branch supports Orbbec G300 series cameras on Intel Panther Lake (PTL) platforms with IPU7.
+This branch supports Orbbec cameras on Intel Panther Lake (PTL) platforms with IPU7.
+
+Currently supported camera models include Gemini 335Lg and Gemini 305G.
 
 | Linux kernel series | Install a prebuilt driver | Build from source |
 | --- | --- | --- |
