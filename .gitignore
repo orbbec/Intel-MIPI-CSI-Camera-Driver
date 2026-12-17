@@ -1,0 +1,7 @@
+/downloads/*
+!/downloads/acpica-unix-20260408.tar.gz
+!/downloads/v4l-utils-1.30.1.tar.gz
+/source/
+/work/
+/logs/
+/package

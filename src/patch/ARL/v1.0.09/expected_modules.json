@@ -1,0 +1,100 @@
+[
+  {
+    "filename": "g3xx.ko.zst",
+    "name": "g3xx",
+    "version": "1.0.09",
+    "srcversion": "922354C7059AC3DE7A9A13A",
+    "vermagic": "6.17.0-14-generic SMP preempt mod_unload modversions"
+  },
+  {
+    "filename": "intel-ipu6-isys.ko.zst",
+    "name": "intel_ipu6_isys",
+    "version": "",
+    "srcversion": "6D7F8DE36C8489D801B1DAE",
+    "vermagic": "6.17.0-14-generic SMP preempt mod_unload modversions"
+  },
+  {
+    "filename": "intel-ipu6-psys.ko.zst",
+    "name": "intel_ipu6_psys",
+    "version": "",
+    "srcversion": "A1B61C31197B2063E76BAF1",
+    "vermagic": "6.17.0-14-generic SMP preempt mod_unload modversions"
+  },
+  {
+    "filename": "intel-ipu6.ko.zst",
+    "name": "intel_ipu6",
+    "version": "",
+    "srcversion": "A0E444AE57EA399974FC32F",
+    "vermagic": "6.17.0-14-generic SMP preempt mod_unload modversions"
+  },
+  {
+    "filename": "ipu-acpi-common.ko.zst",
+    "name": "ipu_acpi_common",
+    "version": "",
+    "srcversion": "EBD57F0EEC023E9F126FC89",
+    "vermagic": "6.17.0-14-generic SMP preempt mod_unload modversions"
+  },
+  {
+    "filename": "ipu-acpi-pdata.ko.zst",
+    "name": "ipu_acpi_pdata",
+    "version": "",
+    "srcversion": "BEEC69AA22F3309954DFAE6",
+    "vermagic": "6.17.0-14-generic SMP preempt mod_unload modversions"
+  },
+  {
+    "filename": "ipu-acpi.ko.zst",
+    "name": "ipu_acpi",
+    "version": "",
+    "srcversion": "766C2BEADC720FA40941B1E",
+    "vermagic": "6.17.0-14-generic SMP preempt mod_unload modversions"
+  },
+  {
+    "filename": "ipu-bridge.ko.zst",
+    "name": "ipu_bridge",
+    "version": "",
+    "srcversion": "9D909677D542128A11AF551",
+    "vermagic": "6.17.0-14-generic SMP preempt mod_unload modversions"
+  },
+  {
+    "filename": "max-serdes.ko.zst",
+    "name": "max_serdes",
+    "version": "",
+    "srcversion": "E530FFC172F4232229C91C0",
+    "vermagic": "6.17.0-14-generic SMP preempt mod_unload modversions"
+  },
+  {
+    "filename": "max9296a.ko.zst",
+    "name": "max9296a",
+    "version": "",
+    "srcversion": "66EFBAA805E4F8ADEE7A2AF",
+    "vermagic": "6.17.0-14-generic SMP preempt mod_unload modversions"
+  },
+  {
+    "filename": "max96717.ko.zst",
+    "name": "max96717",
+    "version": "",
+    "srcversion": "C54CD0E22B2FEA65B3EFB5F",
+    "vermagic": "6.17.0-14-generic SMP preempt mod_unload modversions"
+  },
+  {
+    "filename": "mc.ko.zst",
+    "name": "mc",
+    "version": "",
+    "srcversion": "DE70EFECF387219353ECB02",
+    "vermagic": "6.17.0-14-generic SMP preempt mod_unload modversions"
+  },
+  {
+    "filename": "orbbec_arl_tgpio.ko.zst",
+    "name": "orbbec_arl_tgpio",
+    "version": "0.3",
+    "srcversion": "291C3863A3CFBE6227B4DD7",
+    "vermagic": "6.17.0-14-generic SMP preempt mod_unload modversions"
+  },
+  {
+    "filename": "videodev.ko.zst",
+    "name": "videodev",
+    "version": "1.0.09",
+    "srcversion": "53FF7703EE4A83A1A0A7201",
+    "vermagic": "6.17.0-14-generic SMP preempt mod_unload modversions"
+  }
+]

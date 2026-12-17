@@ -1,0 +1,34 @@
+{
+  "version": "1.0.09",
+  "main_baseline": "8c83b94a7649f45cfe976c6d42d89662a060019a",
+  "ipu6_baseline": "504893c3bd71240742be6430a6a46e1f5176a01f",
+  "ipu7_commit": "44bbc2de71fe5e7a5a7124d4c5e5900e70e13736",
+  "main_source_commit": "e3541c468dc99511d133c64838c8a5179086a28e",
+  "ipu6_source_commit": "5588e851928bb5cd75bfea4a40dc082198a3efdd",
+  "target_kernel": "6.17.0-14-generic",
+  "kernel_media_source": "linux-6.17.9.tar.xz",
+  "kernel_media_source_sha256": "6d08803b953c509df48d44d3281ed392524321d8bb353eb21c0555790c8f8e06",
+  "source_scope": [
+    "main/IPU6 cumulative patches",
+    "MAX9296A and MAX96712 drivers, board ASL and native chip selection",
+    "ARL TGPIO module and runtime tools",
+    "ACPI sources",
+    "native build_all.sh and make_package_g300_driver.sh",
+    "installation and verification tools"
+  ],
+  "validation_source": "../../../../doc/validation/v1.0.09/RESULTS_CN.md",
+  "runtime_modules": 14,
+  "excluded": [
+    "private remote/gitlink changes",
+    "internal logs and prebuilt driver modules"
+  ],
+  "provenance_limit": "IPU6 cumulative diff includes committed and working-tree changes. Runtime validation covers generic builds and package preflight; hardware streaming is separate.",
+  "build_workflow": "build_all.sh then make_package_g300_driver.sh; original DKMS workflow; media discovery dependency included in source tree",
+  "source_snapshot": "Development workspace and matching MAX9296A package from 2026-12-16 06:46 UTC",
+  "deserializer": [
+    "MAX9296A",
+    "MAX96712"
+  ],
+  "trigger_source": "arl-tgpio-only",
+  "reference_archive_sha256": "7408cc027fbce7ceccb45f7ac2a9ba06d9af8c00c0c11f23da4a53306dc28c04"
+}

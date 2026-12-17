@@ -1,0 +1,1991 @@
+diff --git a/Makefile b/Makefile
+index ac0466c264597d87e7ec456bf8bde3eb46427c3a..334844cc46a3fe32e7671695e1fc8fe3e622aa3e 100644
+--- a/Makefile
++++ b/Makefile
+@@ -47,7 +47,9 @@ export CONFIG_VIDEO_AR0234 = m
+ export CONFIG_VIDEO_ISX031=m
+ export CONFIG_VIDEO_MAX9X=m
+ 
++ifneq ($(IPU6_ONLY),1)
+ obj-y += drivers/media/i2c/
++endif
+ 
+ ifeq ($(call version_lt,$(KERNEL_VERSION),$(KV_I2C_KV_I2C_MAX9X_ISX031)),false)
+ obj-y += drivers/media/platform/intel/
+@@ -59,6 +61,11 @@ LINUXINCLUDE := -I$(src)/include $(LINUXINCLUDE)
+ subdir-ccflags-y += -I$(src)/include/ \
+ 	-DCONFIG_VIDEO_V4L2_SUBDEV_API
+ 
++# This out-of-tree option is absent from the host kernel's autoconf.h.
++# Selecting it in Kbuild must also enable its C preprocessor branches.
++subdir-ccflags-$(CONFIG_VIDEO_INTEL_IPU6_ISYS_RESET) += \
++	-DCONFIG_VIDEO_INTEL_IPU6_ISYS_RESET
++
+ subdir-ccflags-$(CONFIG_INTEL_IPU_ACPI) += \
+ 	-DCONFIG_INTEL_IPU_ACPI
+ subdir-ccflags-$(CONFIG_INTEL_IPU6_ACPI) += \
+diff --git a/drivers/media/pci/intel/ipu6/Makefile b/drivers/media/pci/intel/ipu6/Makefile
+index 67c13c91ec251df0dca06863578f65fe51577677..9f785589feb13fca0c26c5fed614bc05bff46e9b 100644
+--- a/drivers/media/pci/intel/ipu6/Makefile
++++ b/drivers/media/pci/intel/ipu6/Makefile
+@@ -1,5 +1,7 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ 
++ccflags-y += -include $(src)/ipu6-compat.h
++
+ intel-ipu6-y			:= ipu6.o \
+ 				ipu6-bus.o \
+ 				ipu6-dma.o \
+diff --git a/drivers/media/pci/intel/ipu6/ipu6-compat.h b/drivers/media/pci/intel/ipu6/ipu6-compat.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..2c3e0ef88f39bc00407b6e7cd2fc7f1e7a6a1f2c
+--- /dev/null
++++ b/drivers/media/pci/intel/ipu6/ipu6-compat.h
+@@ -0,0 +1,13 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef IPU6_COMPAT_H
++#define IPU6_COMPAT_H
++
++#include <linux/version.h>
++
++/* Symbol namespace arguments became string literals in Linux 6.13. */
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
++#define INTEL_IPU6 "INTEL_IPU6"
++#define INTEL_IPU_BRIDGE "INTEL_IPU_BRIDGE"
++#endif
++
++#endif /* IPU6_COMPAT_H */
+diff --git a/drivers/media/pci/intel/ipu6/ipu6-fw-isys.h b/drivers/media/pci/intel/ipu6/ipu6-fw-isys.h
+index 545180c110cc1a842f7575a0276d74c1d81efdab..e61d4acec10393dcf6d236329f6a0d1f13b65ef5 100644
+--- a/drivers/media/pci/intel/ipu6/ipu6-fw-isys.h
++++ b/drivers/media/pci/intel/ipu6/ipu6-fw-isys.h
+@@ -70,6 +70,9 @@ struct ipu6_isys;
+ #define IPU6_LIB_CALL_TIMEOUT_JIFFIES_RESET	msecs_to_jiffies(200)
+ #endif
+ 
++#define IPU6_DRAIN_TIMEOUT_JIFFIES_PER_BUF	msecs_to_jiffies(500)
++#define IPU6_DRAIN_TIMEOUT_JIFFIES_MIN		msecs_to_jiffies(3000)
++
+ enum ipu6_fw_isys_resp_type {
+ 	IPU6_FW_ISYS_RESP_TYPE_STREAM_OPEN_DONE = 0,
+ 	IPU6_FW_ISYS_RESP_TYPE_STREAM_START_ACK,
+diff --git a/drivers/media/pci/intel/ipu6/ipu6-isys-csi2.c b/drivers/media/pci/intel/ipu6/ipu6-isys-csi2.c
+index 5f2f836ef3debb9a101aa164281467c8cfeb202e..83b4221a3867c4a467dbd26eff7f94a26ef6aa52 100644
+--- a/drivers/media/pci/intel/ipu6/ipu6-isys-csi2.c
++++ b/drivers/media/pci/intel/ipu6/ipu6-isys-csi2.c
+@@ -11,6 +11,7 @@
+ #include <linux/err.h>
+ #include <linux/io.h>
+ #include <linux/minmax.h>
++#include <linux/property.h>
+ #include <linux/sprintf.h>
+ 
+ #include <media/media-entity.h>
+@@ -21,11 +22,16 @@
+ 
+ #include "ipu6-bus.h"
+ #include "ipu6-isys.h"
++#include <media/ipu6-capture-pads.h>
++#include <media/ipu6-stream-desc.h>
++
+ #include "ipu6-isys-csi2.h"
+ #include "ipu6-isys-subdev.h"
+ #include "ipu6-platform-isys-csi2-reg.h"
+ 
+ static const u32 csi2_supported_codes[] = {
++	MEDIA_BUS_FMT_Y16_1X16,
++	MEDIA_BUS_FMT_Y8_1X8,
+ 	MEDIA_BUS_FMT_RGB565_1X16,
+ 	MEDIA_BUS_FMT_RGB888_1X24,
+ 	MEDIA_BUS_FMT_UYVY8_1X16,
+@@ -121,7 +127,18 @@ static int csi2_subscribe_event(struct v4l2_subdev *sd, struct v4l2_fh *fh,
+ 	}
+ }
+ 
++static long csi2_command(struct v4l2_subdev *sd, unsigned int cmd, void *arg)
++{
++	struct ipu6_isys_subdev *asd = v4l2_get_subdevdata(sd);
++
++	if (cmd != IPU6_ISYS_REGISTER_CAPTURE_PADS)
++		return -ENOIOCTLCMD;
++
++	return ipu6_isys_register_capture_pads(to_ipu6_isys_csi2(asd), *(u32 *)arg);
++}
++
+ static const struct v4l2_subdev_core_ops csi2_sd_core_ops = {
++	.command = csi2_command,
+ 	.subscribe_event = csi2_subscribe_event,
+ 	.unsubscribe_event = v4l2_event_subdev_unsubscribe,
+ };
+@@ -385,11 +402,14 @@ static int ipu6_isys_csi2_enable_streams(struct v4l2_subdev *sd,
+ 		return ret;
+ 
+ 	r_pad = media_pad_remote_pad_first(&sd->entity.pads[CSI2_PAD_SINK]);
++	if (!r_pad)
++		return -ENOLINK;
+ 	r_sd = media_entity_to_v4l2_subdev(r_pad->entity);
+ 
+ 	ret = v4l2_subdev_enable_streams(r_sd, r_pad->index,
+ 					 BIT_ULL(sink_stream));
+ 	if (!ret) {
++		csi2->upstream_streams |= BIT_ULL(sink_stream);
+ 		csi2->stream_count++;
+ 		return 0;
+ 	}
+@@ -400,6 +420,69 @@ static int ipu6_isys_csi2_enable_streams(struct v4l2_subdev *sd,
+ 	return ret;
+ }
+ 
++/*
++ * Image and embedded-data routes share one sensor/SerDes pipe. Removing
++ * just the image route rewrites that live pipe's DT filters to metadata-only.
++ * Stop both routes in one upstream transaction when the firmware VC closes.
++ * The second vb2 queue's stop still balances stream_count, without stopping
++ * an already-disabled upstream route again.
++ */
++static int ipu6_isys_csi2_stop_mask(struct ipu6_isys_csi2 *csi2,
++				  struct media_pad *remote, u32 stream,
++				  u64 *mask)
++{
++	struct v4l2_subdev *source = media_entity_to_v4l2_subdev(remote->entity);
++	struct ipu6_isys_stream_frame_desc query = {
++		.pad = remote->index, .stream = stream,
++	};
++	const struct v4l2_mbus_frame_desc_entry *entry = NULL;
++	bool shared = device_property_read_bool(source->dev,
++					       "maxim,share-pipes-across-links");
++	unsigned int i;
++	int ret;
++
++	*mask = BIT_ULL(stream) & csi2->upstream_streams;
++	if (!*mask)
++		return 0;
++
++	ret = v4l2_subdev_call(source, core, command,
++			      IPU6_ISYS_GET_STREAM_FRAME_DESC, &query);
++	if (ret == -ENOIOCTLCMD)
++		ret = v4l2_subdev_call(source, pad, get_frame_desc,
++				      remote->index, &query.desc);
++	if (ret == -ENOIOCTLCMD)
++		return 0;
++	if (ret)
++		return ret;
++	if (query.desc.type != V4L2_MBUS_FRAME_DESC_TYPE_CSI2)
++		return -EINVAL;
++
++	for (i = 0; i < query.desc.num_entries; i++) {
++		if (query.desc.entry[i].stream == stream) {
++			entry = &query.desc.entry[i];
++			break;
++		}
++	}
++	if (!entry)
++		return -EINVAL;
++
++	for (i = 0; i < query.desc.num_entries; i++) {
++		const struct v4l2_mbus_frame_desc_entry *peer = &query.desc.entry[i];
++
++		if (peer->bus.csi2.vc != entry->bus.csi2.vc ||
++		    peer->stream >= 64)
++			continue;
++		/* Shared-pipe alternatives are not companion routes. */
++		if (shared && peer->stream != (stream ^ 8))
++			continue;
++		if (peer->pixelcode == MEDIA_BUS_FMT_META_8 ||
++		    entry->pixelcode == MEDIA_BUS_FMT_META_8)
++			*mask |= BIT_ULL(peer->stream) & csi2->upstream_streams;
++	}
++
++	return 0;
++}
++
+ static int ipu6_isys_csi2_disable_streams(struct v4l2_subdev *sd,
+ 					  struct v4l2_subdev_state *state,
+ 					  u32 pad, u64 streams_mask)
+@@ -407,6 +490,7 @@ static int ipu6_isys_csi2_disable_streams(struct v4l2_subdev *sd,
+ 	struct ipu6_isys_subdev *asd = to_ipu6_isys_subdev(sd);
+ 	struct ipu6_isys_csi2 *csi2 = to_ipu6_isys_csi2(asd);
+ 	u32 sink_pad, sink_stream;
++	u64 stop_mask;
+ 	struct v4l2_subdev *r_sd;
+ 	struct media_pad *r_pad;
+ 	int ret, i;
+@@ -422,9 +506,19 @@ static int ipu6_isys_csi2_disable_streams(struct v4l2_subdev *sd,
+ 		return ret;
+ 
+ 	r_pad = media_pad_remote_pad_first(&sd->entity.pads[CSI2_PAD_SINK]);
++	if (!r_pad)
++		return -ENOLINK;
+ 	r_sd = media_entity_to_v4l2_subdev(r_pad->entity);
+ 
+-	v4l2_subdev_disable_streams(r_sd, r_pad->index, BIT_ULL(sink_stream));
++	ret = ipu6_isys_csi2_stop_mask(csi2, r_pad, sink_stream, &stop_mask);
++	if (ret)
++		return ret;
++	if (stop_mask) {
++		ret = v4l2_subdev_disable_streams(r_sd, r_pad->index, stop_mask);
++		if (ret)
++			return ret;
++		csi2->upstream_streams &= ~stop_mask;
++	}
+ 
+ 	if (--csi2->stream_count)
+ 		return 0;
+@@ -637,7 +731,7 @@ int ipu6_isys_csi2_get_remote_desc(u32 source_stream,
+ {
+ 	struct v4l2_mbus_frame_desc_entry *desc_entry = NULL;
+ 	struct device *dev = &csi2->isys->adev->auxdev.dev;
+-	struct v4l2_mbus_frame_desc desc;
++	struct v4l2_mbus_frame_desc desc = { 0 };
+ 	struct v4l2_subdev *source;
+ 	struct media_pad *pad;
+ 	unsigned int i;
+@@ -654,7 +748,17 @@ int ipu6_isys_csi2_get_remote_desc(u32 source_stream,
+ 	if (!pad)
+ 		return -EPIPE;
+ 
+-	ret = v4l2_subdev_call(source, pad, get_frame_desc, pad->index, &desc);
++    {
++        struct ipu6_isys_stream_frame_desc query = {
++            .pad = pad->index, .stream = source_stream,
++        };
++        ret = v4l2_subdev_call(source, core, command,
++                             IPU6_ISYS_GET_STREAM_FRAME_DESC, &query);
++        if (ret == -ENOIOCTLCMD)
++            ret = v4l2_subdev_call(source, pad, get_frame_desc, pad->index, &desc);
++        else if (!ret)
++            desc = query.desc;
++    }
+ 	if (ret)
+ 		return ret;
+ 
+@@ -683,9 +787,48 @@ int ipu6_isys_csi2_get_remote_desc(u32 source_stream,
+ 
+ 	*entry = *desc_entry;
+ 
+-	for (i = 0; i < desc.num_entries; i++) {
+-		if (desc_entry->bus.csi2.vc == desc.entry[i].bus.csi2.vc)
+-			(*nr_queues)++;
++	/*
++	 * A deserializer with dynamically shared receive pipes exposes every
++	 * selectable logical route in its frame descriptor, including routes
++	 * which map to the same output VC but can never be active together.
++	 * They are alternatives, not multiple capture queues of one CSI-2 VC.
++	 */
++	if (device_property_read_bool(source->dev,
++				      "maxim,share-pipes-across-links")) {
++		*nr_queues = 1;
++		/* Companion EMB stream N+8 belongs to image N. */
++		for (i = 0; i < desc.num_entries; i++) {
++			if (desc.entry[i].bus.csi2.vc == desc_entry->bus.csi2.vc &&
++			    (desc.entry[i].stream == desc_entry->stream + 8 ||
++			     desc.entry[i].stream + 8 == desc_entry->stream))
++				(*nr_queues)++;
++		}
++		dev_dbg(dev, "dynamic SerDes stream %u VC%u queues=%d\n",
++			source_stream, desc_entry->bus.csi2.vc, *nr_queues);
++	} else {
++		for (i = 0; i < desc.num_entries; i++) {
++			unsigned int j;
++
++			if (desc_entry->bus.csi2.vc !=
++			    desc.entry[i].bus.csi2.vc)
++				continue;
++
++			/*
++			 * Count capture queues by unique VC/DT pair. Two media routes
++			 * with identical VC and DT cannot be demultiplexed into
++			 * separate simultaneous queues on the CSI-2 wire.
++			 */
++			for (j = 0; j < i; j++) {
++				if (desc.entry[j].bus.csi2.vc ==
++				    desc.entry[i].bus.csi2.vc &&
++				    desc.entry[j].bus.csi2.dt ==
++				    desc.entry[i].bus.csi2.dt)
++					break;
++			}
++
++			if (j == i)
++				(*nr_queues)++;
++		}
+ 	}
+ 
+ #ifdef CONFIG_VIDEO_INTEL_IPU6_ISYS_RESET
+diff --git a/drivers/media/pci/intel/ipu6/ipu6-isys-csi2.h b/drivers/media/pci/intel/ipu6/ipu6-isys-csi2.h
+index ea609ddd31aa605d882e880f4738390b4ce1ecb5..07680347968c206df2f1196adaf00c8cf92abf3b 100644
+--- a/drivers/media/pci/intel/ipu6/ipu6-isys-csi2.h
++++ b/drivers/media/pci/intel/ipu6/ipu6-isys-csi2.h
+@@ -21,7 +21,7 @@ struct ipu6_isys_stream;
+ #define INVALID_VC_ID		-1
+ #define NR_OF_CSI2_SINK_PADS	1
+ #define CSI2_PAD_SINK		0
+-#define NR_OF_CSI2_SRC_PADS	8
++#define NR_OF_CSI2_SRC_PADS	16
+ #define CSI2_PAD_SRC		1
+ #define NR_OF_CSI2_PADS		(NR_OF_CSI2_SINK_PADS + NR_OF_CSI2_SRC_PADS)
+ 
+@@ -46,6 +46,7 @@ struct ipu6_isys_csi2 {
+ 	unsigned int nlanes;
+ 	unsigned int port;
+ 	unsigned int stream_count;
++	u64 upstream_streams;
+ #ifdef CONFIG_VIDEO_INTEL_IPU6_ISYS_RESET
+ 	bool is_multiple;
+ #endif
+@@ -69,6 +70,7 @@ struct ipu6_csi2_error {
+ #define to_ipu6_isys_csi2(__asd) container_of(__asd, struct ipu6_isys_csi2, asd)
+ 
+ s64 ipu6_isys_csi2_get_link_freq(struct ipu6_isys_csi2 *csi2);
++int ipu6_isys_register_capture_pads(struct ipu6_isys_csi2 *csi2, u32 mask);
+ int ipu6_isys_csi2_init(struct ipu6_isys_csi2 *csi2, struct ipu6_isys *isys,
+ 			void __iomem *base, unsigned int index);
+ void ipu6_isys_csi2_cleanup(struct ipu6_isys_csi2 *csi2);
+diff --git a/drivers/media/pci/intel/ipu6/ipu6-isys-queue.c b/drivers/media/pci/intel/ipu6/ipu6-isys-queue.c
+index 67cf2530676c36fc62db6785729d485c866e62d8..dca0851f8f7046a8f3595a17623ab41a0399c5ad 100644
+--- a/drivers/media/pci/intel/ipu6/ipu6-isys-queue.c
++++ b/drivers/media/pci/intel/ipu6/ipu6-isys-queue.c
+@@ -8,6 +8,7 @@
+ #include <linux/list.h>
+ #include <linux/lockdep.h>
+ #include <linux/mutex.h>
++#include <linux/property.h>
+ #include <linux/spinlock.h>
+ #include <linux/types.h>
+ #ifdef CONFIG_VIDEO_INTEL_IPU6_ISYS_RESET
+@@ -106,6 +107,19 @@ static int ipu6_isys_buf_prepare(struct vb2_buffer *vb)
+ 	return 0;
+ }
+ 
++static void ipu6_isys_buf_finish(struct vb2_buffer *vb)
++{
++	struct ipu6_isys *isys = vb2_get_drv_priv(vb->vb2_queue);
++	struct sg_table *sg = vb2_dma_sg_plane_desc(vb, 0);
++
++	/*
++	 * IPU6 DMA is not cache coherent. Cache lines may have been refilled
++	 * while the device owned the buffer, so the prepare-side flush alone
++	 * is insufficient. Synchronize the whole buffer before CPU access.
++	 */
++	ipu6_dma_sync_sgtable(isys->adev, sg);
++}
++
+ /*
+  * Queue a buffer list back to incoming or active queues. The buffers
+  * are removed from the buffer list.
+@@ -163,7 +177,8 @@ void ipu6_isys_buffer_list_queue(struct ipu6_isys_buffer_list *bl,
+  * have been queued to firmware and the *firmware streamon fails for a
+  * reason or another.
+  */
+-static void flush_firmware_streamon_fail(struct ipu6_isys_stream *stream)
++static void flush_firmware_streamon_fail(struct ipu6_isys_stream *stream,
++					 bool runtime_error)
+ {
+ 	struct device *dev = &stream->isys->adev->auxdev.dev;
+ 	struct ipu6_isys_queue *aq;
+@@ -181,7 +196,7 @@ static void flush_firmware_streamon_fail(struct ipu6_isys_stream *stream)
+ 				ipu6_isys_buffer_to_vb2_buffer(ib);
+ 
+ 			list_del(&ib->head);
+-			if (av->streaming) {
++			if (!runtime_error && av->streaming) {
+ 				dev_dbg(dev,
+ 					"%s: queue buffer %u back to incoming\n",
+ 					av->vdev.name, vb->index);
+@@ -193,9 +208,15 @@ static void flush_firmware_streamon_fail(struct ipu6_isys_stream *stream)
+ 			dev_dbg(dev, "%s: return %u back to videobuf2\n",
+ 				av->vdev.name, vb->index);
+ 			vb2_buffer_done(ipu6_isys_buffer_to_vb2_buffer(ib),
++					runtime_error ? VB2_BUF_STATE_ERROR :
+ 					VB2_BUF_STATE_QUEUED);
+ 		}
+ 		spin_unlock_irqrestore(&aq->lock, flags);
++		/* A QBUF-triggered restart failed after STREAMON succeeded. Force
++		 * userspace to stop the pair instead of retrying a broken FW stream.
++		 */
++		if (runtime_error)
++			vb2_queue_error(&aq->vbq);
+ 	}
+ }
+ 
+@@ -277,7 +298,9 @@ ipu6_isys_buf_to_fw_frame_buf(struct ipu6_fw_isys_frame_buff_set_abi *set,
+ 			      struct ipu6_isys_stream *stream,
+ 			      struct ipu6_isys_buffer_list *bl)
+ {
++	struct isys_fw_msgs *msg = container_of(set, struct isys_fw_msgs, fw_msg.frame);
+ 	struct ipu6_isys_buffer *ib;
++	unsigned long pins = 0, flags;
+ 
+ 	WARN_ON(!bl->nbufs);
+ 
+@@ -294,15 +317,32 @@ ipu6_isys_buf_to_fw_frame_buf(struct ipu6_fw_isys_frame_buff_set_abi *set,
+ 
+ 	set->send_resp_capture_ack = 1;
+ 	set->send_resp_capture_done = 1;
+-	if (atomic_read(&stream->sequence) >= IPU6_ISYS_FRAME_NUM_THRESHOLD) {
++	/* A shared image/metadata stream may restart while its sequence
++	 * continues past the warm-up threshold. Its first capture must still
++	 * acknowledge STREAM_START_AND_CAPTURE before normal captures can
++	 * suppress responses.
++	 */
++	if (stream->streaming &&
++	    atomic_read(&stream->sequence) >= IPU6_ISYS_FRAME_NUM_THRESHOLD) {
+ 		set->send_resp_capture_ack = 0;
+ 		set->send_resp_capture_done = 0;
+ 	}
+ 
+ 	list_for_each_entry(ib, &bl->head, head) {
+ 		struct vb2_buffer *vb = ipu6_isys_buffer_to_vb2_buffer(ib);
++		struct ipu6_isys_queue *aq = vb2_queue_to_isys_queue(vb->vb2_queue);
+ 
+ 		ipu6_isys_buf_to_fw_frame_buf_pin(vb, set);
++		ib->capture_msg = bl->nbufs > 1 ? msg : NULL;
++		pins |= BIT(aq->fw_output);
++	}
++
++	if (bl->nbufs > 1) {
++		spin_lock_irqsave(&stream->isys->listlock, flags);
++		msg->capture_owner = stream;
++		msg->pending_pins = pins;
++		msg->release_seen = false;
++		spin_unlock_irqrestore(&stream->isys->listlock, flags);
+ 	}
+ }
+ 
+@@ -355,12 +395,12 @@ static int ipu6_isys_stream_start(struct ipu6_isys_video *av,
+ out_requeue:
+ 	if (bl && bl->nbufs)
+ 		ipu6_isys_buffer_list_queue(bl,
+-					    IPU6_ISYS_BUFFER_LIST_FL_INCOMING |
+-					    (error ?
++					    error ?
+ 					    IPU6_ISYS_BUFFER_LIST_FL_SET_STATE :
+-					     0), error ? VB2_BUF_STATE_ERROR :
++					    IPU6_ISYS_BUFFER_LIST_FL_INCOMING,
++					    error ? VB2_BUF_STATE_ERROR :
+ 					    VB2_BUF_STATE_QUEUED);
+-	flush_firmware_streamon_fail(stream);
++	flush_firmware_streamon_fail(stream, error);
+ 
+ 	return ret;
+ }
+@@ -430,9 +470,16 @@ static void buf_queue(struct vb2_buffer *vb)
+ 		goto out;
+ 	}
+ 
++	if (!stream->streaming) {
++		ret = ipu6_isys_stream_start(av, &bl, true);
++		if (ret)
++			dev_err(dev, "stream start failed.\n");
++		goto out;
++	}
++
+ 	msg = ipu6_get_fw_msg_buf(stream);
+ 	if (!msg) {
+-		ret = -ENOMEM;
++		ipu6_isys_buffer_list_queue(&bl, IPU6_ISYS_BUFFER_LIST_FL_INCOMING, 0);
+ 		goto out;
+ 	}
+ 
+@@ -440,13 +487,6 @@ static void buf_queue(struct vb2_buffer *vb)
+ 	ipu6_isys_buf_to_fw_frame_buf(buf, stream, &bl);
+ 	ipu6_fw_isys_dump_frame_buff_set(dev, buf, stream->nr_output_pins);
+ 
+-	if (!stream->streaming) {
+-		ret = ipu6_isys_stream_start(av, &bl, true);
+-		if (ret)
+-			dev_err(dev, "stream start failed.\n");
+-		goto out;
+-	}
+-
+ 	/*
+ 	 * We must queue the buffers in the buffer list to the
+ 	 * appropriate video buffer queues BEFORE passing them to the
+@@ -514,6 +554,7 @@ static void return_buffers(struct ipu6_isys_queue *aq,
+ 			   enum vb2_buffer_state state)
+ {
+ 	struct ipu6_isys_video *av = ipu6_isys_queue_to_video(aq);
++	struct device *dev = &av->isys->adev->auxdev.dev;
+ 	struct ipu6_isys_buffer *ib;
+ 	bool need_reset = false;
+ 	unsigned long flags;
+@@ -535,6 +576,15 @@ static void return_buffers(struct ipu6_isys_queue *aq,
+ 		list_del(&ib->head);
+ 		spin_unlock_irqrestore(&aq->lock, flags);
+ 
++		if (state == VB2_BUF_STATE_ERROR) {
++			struct vb2_v4l2_buffer *vbuf =
++				to_vb2_v4l2_buffer(vb);
++
++			dev_info(dev,
++				 "IPU6_ERROR_BUFFER reason=stop_return_active video=%s index=%u sequence=%u timestamp_ns=%llu\n",
++				 av->vdev.name, vb->index, vbuf->sequence,
++				 (unsigned long long)vb->timestamp);
++		}
+ 		vb2_buffer_done(vb, state);
+ 
+ 		spin_lock_irqsave(&aq->lock, flags);
+@@ -550,6 +600,15 @@ static void return_buffers(struct ipu6_isys_queue *aq,
+ 		list_del(&ib->head);
+ 		spin_unlock_irqrestore(&aq->lock, flags);
+ 
++		if (state == VB2_BUF_STATE_ERROR) {
++			struct vb2_v4l2_buffer *vbuf =
++				to_vb2_v4l2_buffer(vb);
++
++			dev_info(dev,
++				 "IPU6_ERROR_BUFFER reason=stop_return_incoming video=%s index=%u sequence=%u timestamp_ns=%llu\n",
++				 av->vdev.name, vb->index, vbuf->sequence,
++				 (unsigned long long)vb->timestamp);
++		}
+ 		vb2_buffer_done(vb, state);
+ 
+ 		spin_lock_irqsave(&aq->lock, flags);
+@@ -564,8 +623,89 @@ static void return_buffers(struct ipu6_isys_queue *aq,
+ 	}
+ }
+ 
++/* Resolve this capture's sensor through ACTIVE routes, not VC numbers or
++ * entity names: different SerDes links can remap the same source VC.
++ */
++static int ipu6_isys_prepare_sensor(struct ipu6_isys_video *av)
++{
++	struct media_pad *pad = media_pad_remote_pad_first(&av->pad);
++	u32 stream = av->source_stream;
++	unsigned int depth;
++
++	if (!pad)
++		return -ENOLINK;
++	/* The receiver's source route was resolved by setup_video(). */
++	pad = media_pad_remote_pad_first(&pad->entity->pads[0]);
++	for (depth = 0; pad && depth < 16; depth++) {
++		struct v4l2_subdev *sd;
++		struct v4l2_subdev_state *state;
++		struct v4l2_subdev_route *route;
++		u32 sink_pad = 0, sink_stream = 0;
++		unsigned int i, sinks = 0;
++		bool found = false;
++		int ret;
++
++		if (!is_media_entity_v4l2_subdev(pad->entity))
++			return -EINVAL;
++		sd = media_entity_to_v4l2_subdev(pad->entity);
++		for (i = 0; i < sd->entity.num_pads; i++) {
++			if (sd->entity.pads[i].flags & MEDIA_PAD_FL_SINK) {
++				sink_pad = i;
++				sinks++;
++			}
++		}
++		if (!sinks) {
++			ret = v4l2_subdev_call(sd, video, pre_streamon, 0);
++			if (ret == -ENOIOCTLCMD || ret == -EACCES)
++				return 0;
++			if (ret)
++				return ret;
++			av->prepared_sensor = sd;
++			return 0;
++		}
++
++		if (sd->flags & V4L2_SUBDEV_FL_STREAMS) {
++			state = v4l2_subdev_lock_and_get_active_state(sd);
++			if (!state)
++				return -EPIPE;
++			for_each_active_route(&state->routing, route) {
++				if (route->source_pad != pad->index ||
++				    route->source_stream != stream)
++					continue;
++				sink_pad = route->sink_pad;
++				sink_stream = route->sink_stream;
++				found = true;
++				break;
++			}
++			v4l2_subdev_unlock_state(state);
++			if (!found)
++				return -EPIPE;
++		} else if (sinks != 1) {
++			/* No stream routing information on a legacy bridge. */
++			return 0;
++		}
++		stream = sink_stream;
++		pad = media_pad_remote_pad_first(&sd->entity.pads[sink_pad]);
++	}
++
++	return pad ? -ELOOP : -ENOLINK;
++}
++
+ static void ipu6_isys_stream_cleanup(struct ipu6_isys_video *av)
+ {
++	/*
++	 * Firmware streaming is shared by the image and metadata queues, but
++	 * this flag belongs to one video node. If metadata stops the shared
++	 * stream first, the image queue skips video_set_streaming(0) when it
++	 * stops. Clear its state here as well so an idle sibling is not
++	 * validated against a stale format on the next pipeline start.
++	 */
++	av->streaming = 0;
++
++	if (av->prepared_sensor) {
++		v4l2_subdev_call(av->prepared_sensor, video, post_streamoff);
++		av->prepared_sensor = NULL;
++	}
+ 	video_device_pipeline_stop(&av->vdev);
+ 	ipu6_isys_put_stream(av->stream);
+ 	av->stream = NULL;
+@@ -601,12 +741,56 @@ static int start_streaming(struct vb2_queue *q, unsigned int count)
+ 		goto out_pipeline_stop;
+ 	}
+ 
++	/* Reserve shared sensor resources before opening any firmware stream.
++	 * The reservation also serializes simultaneous RGB/IR STREAMON calls.
++	 */
++	ret = ipu6_isys_prepare_sensor(av);
++	if (ret) {
++		dev_warn(dev, "%s: sensor preparation failed (%d)\n",
++			 av->vdev.name, ret);
++		goto out_pipeline_stop;
++	}
++
+ 	ret = ipu6_isys_fw_open(av->isys);
+ 	if (ret)
+ 		goto out_pipeline_stop;
+ 
+ 	stream = av->stream;
+ 	mutex_lock(&stream->mutex);
++	/* Routes on different SerDes links can share the same output VC and
++	 * therefore the same IPU6 stream. Do not attach more capture queues
++	 * than this stream can serve.
++	 */
++	if (stream->nr_streaming &&
++	    stream->nr_streaming >= stream->nr_queues) {
++		dev_warn(dev, "%s: VC%u already has %u of %u capture queues\n",
++			 av->vdev.name, stream->vc, stream->nr_streaming,
++			 stream->nr_queues);
++		ret = -EBUSY;
++		goto out_fw_close;
++	}
++
++	/* A free second queue belongs to this image/EMB pair, not to an
++	 * alternative camera route which happens to use the same output VC.
++	 */
++	if (stream->nr_streaming && nr_queues == 2 &&
++	    device_property_read_bool(media_entity_to_v4l2_subdev(source_entity)->dev,
++				      "maxim,share-pipes-across-links")) {
++		struct ipu6_isys_queue *existing;
++
++		list_for_each_entry(existing, &stream->queues, node) {
++			struct ipu6_isys_video *peer = ipu6_isys_queue_to_video(existing);
++
++			if (peer->source_stream != av->source_stream &&
++			    (peer->source_stream ^ 8) != av->source_stream) {
++				dev_warn(dev, "%s: VC%u reserved by logical stream %u\n",
++					 av->vdev.name, stream->vc, peer->source_stream);
++				ret = -EBUSY;
++				goto out_fw_close;
++			}
++		}
++	}
++
+ 	if (!stream->nr_streaming) {
+ 		ret = ipu6_isys_video_prepare_stream(av, source_entity,
+ 						     nr_queues);
+@@ -976,8 +1160,16 @@ void ipu6_isys_buf_calc_sequence_time(struct ipu6_isys_buffer *ib,
+ void ipu6_isys_queue_buf_done(struct ipu6_isys_buffer *ib)
+ {
+ 	struct vb2_buffer *vb = ipu6_isys_buffer_to_vb2_buffer(ib);
++	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
++	struct ipu6_isys_queue *aq = vb2_queue_to_isys_queue(vb->vb2_queue);
++	struct ipu6_isys_video *av = ipu6_isys_queue_to_video(aq);
++	struct device *dev = &av->isys->adev->auxdev.dev;
+ 
+ 	if (atomic_read(&ib->str2mmio_flag)) {
++		dev_info(dev,
++			 "IPU6_ERROR_BUFFER reason=str2mmio video=%s index=%u sequence=%u timestamp_ns=%llu\n",
++			 av->vdev.name, vb->index, vbuf->sequence,
++			 (unsigned long long)vb->timestamp);
+ 		vb2_buffer_done(vb, VB2_BUF_STATE_ERROR);
+ 		/*
+ 		 * Operation on buffer is ended with error and will be reported
+@@ -986,6 +1178,10 @@ void ipu6_isys_queue_buf_done(struct ipu6_isys_buffer *ib)
+ 		atomic_set(&ib->str2mmio_flag, 0);
+ #ifdef CONFIG_VIDEO_INTEL_IPU6_ISYS_RESET
+ 	} else if (atomic_read(&ib->skipframe_flag)) {
++		dev_info(dev,
++			 "IPU6_ERROR_BUFFER reason=skipframe video=%s index=%u sequence=%u timestamp_ns=%llu\n",
++			 av->vdev.name, vb->index, vbuf->sequence,
++			 (unsigned long long)vb->timestamp);
+ 		vb2_buffer_done(vb, VB2_BUF_STATE_ERROR);
+ 		atomic_set(&ib->skipframe_flag, 0);
+ #endif
+@@ -994,6 +1190,47 @@ void ipu6_isys_queue_buf_done(struct ipu6_isys_buffer *ib)
+ 	}
+ }
+ 
++/*
++ * A ready event is for one pin. Keep the shared command alive until every
++ * submitted pin is accounted for and firmware has returned the command handle.
++ * A zero handle on a sibling pin is valid. Never dereference a returned handle.
++ */
++static bool complete_capture_pin(struct ipu6_isys_stream *stream,
++				struct ipu6_isys_buffer *ib,
++				const struct ipu6_fw_isys_resp_info_abi *info)
++{
++	struct isys_fw_msgs *msg = ib->capture_msg;
++	struct ipu6_isys *isys = stream->isys;
++	unsigned long bit = BIT(info->pin_id);
++	bool valid;
++
++	if (!msg)
++		return stream->nr_output_pins == 1;
++
++	spin_lock(&isys->listlock);
++	valid = msg->capture_owner == stream && (msg->pending_pins & bit) &&
++		(!info->buf_id || info->buf_id == (u64)&msg->fw_msg);
++	if (valid) {
++		msg->pending_pins &= ~bit;
++		dev_dbg(&isys->adev->auxdev.dev,
++			"paired pin: stream=%u pin=%u index_id=%llu handle=%d pending=%lx\n",
++			stream->stream_handle, info->pin_id, info->pin.out_buf_id,
++			!!info->buf_id, msg->pending_pins);
++		msg->release_seen |= !!info->buf_id;
++		ib->capture_msg = NULL;
++		if (!msg->pending_pins && !msg->release_seen)
++			dev_warn_ratelimited(&isys->adev->auxdev.dev,
++				"paired capture missing FW release: stream=%u\n",
++				stream->stream_handle);
++		if (!msg->pending_pins && msg->release_seen) {
++			msg->capture_owner = NULL;
++			list_move(&msg->head, &isys->framebuflist);
++		}
++	}
++	spin_unlock(&isys->listlock);
++	return valid;
++}
++
+ void ipu6_isys_queue_buf_ready(struct ipu6_isys_stream *stream,
+ 			       struct ipu6_fw_isys_resp_info_abi *info)
+ {
+@@ -1031,6 +1268,15 @@ void ipu6_isys_queue_buf_ready(struct ipu6_isys_stream *stream,
+ 			continue;
+ 		}
+ 
++		if (!complete_capture_pin(stream, ib, info)) {
++			spin_unlock_irqrestore(&aq->lock, flags);
++			dev_err_ratelimited(dev,
++				"capture owner mismatch: stream=%u pin=%u index=%u fw_index_id=%llu\n",
++				stream->stream_handle, info->pin_id, vb->index,
++				info->pin.out_buf_id);
++			return;
++		}
++
+ 		if (info->error_info.error ==
+ 		    IPU6_FW_ISYS_ERROR_HW_REPORTED_STR2MMIO) {
+ 			/*
+@@ -1054,7 +1300,10 @@ void ipu6_isys_queue_buf_ready(struct ipu6_isys_stream *stream,
+ 		return;
+ 	}
+ 
+-	dev_err(dev, "Failed to find a matching video buffer");
++	dev_err_ratelimited(dev,
++		"Failed to find a matching video buffer: stream=%u pin=%u addr=%#x fw_index_id=%llu\n",
++		stream->stream_handle, info->pin_id, info->pin.addr,
++		info->pin.out_buf_id);
+ 
+ 	spin_unlock_irqrestore(&aq->lock, flags);
+ }
+@@ -1065,6 +1314,7 @@ static const struct vb2_ops ipu6_isys_queue_ops = {
+ 	.wait_finish = vb2_ops_wait_finish,
+ 	.buf_init = ipu6_isys_buf_init,
+ 	.buf_prepare = ipu6_isys_buf_prepare,
++	.buf_finish = ipu6_isys_buf_finish,
+ 	.buf_cleanup = ipu6_isys_buf_cleanup,
+ 	.start_streaming = start_streaming,
+ 	.stop_streaming = stop_streaming,
+diff --git a/drivers/media/pci/intel/ipu6/ipu6-isys-queue.h b/drivers/media/pci/intel/ipu6/ipu6-isys-queue.h
+index 78f3c2ff2a36efea5e8e4e72beddb2566b03a13d..9e724352616230f360584e477252429b86078150 100644
+--- a/drivers/media/pci/intel/ipu6/ipu6-isys-queue.h
++++ b/drivers/media/pci/intel/ipu6/ipu6-isys-queue.h
+@@ -32,6 +32,7 @@ struct ipu6_isys_queue {
+ 
+ struct ipu6_isys_buffer {
+ 	struct list_head head;
++	struct isys_fw_msgs *capture_msg;
+ 	atomic_t str2mmio_flag;
+ #ifdef CONFIG_VIDEO_INTEL_IPU6_ISYS_RESET
+ 	atomic_t skipframe_flag;
+diff --git a/drivers/media/pci/intel/ipu6/ipu6-isys-subdev.c b/drivers/media/pci/intel/ipu6/ipu6-isys-subdev.c
+index 0a06de5c739c73541311b6c254469d5763146134..43349ae8614bdade2457e4e9a72d4912df5810bb 100644
+--- a/drivers/media/pci/intel/ipu6/ipu6-isys-subdev.c
++++ b/drivers/media/pci/intel/ipu6/ipu6-isys-subdev.c
+@@ -23,6 +23,8 @@ unsigned int ipu6_isys_mbus_code_to_bpp(u32 code)
+ 	case MEDIA_BUS_FMT_META_24:
+ 		return 24;
+ 	case MEDIA_BUS_FMT_RGB565_1X16:
++	/* G300 depth uses 16-bit samples in YUV422 CSI-2 packets. */
++	case MEDIA_BUS_FMT_Y16_1X16:
+ 	case MEDIA_BUS_FMT_UYVY8_1X16:
+ 	case MEDIA_BUS_FMT_YUYV8_1X16:
+ 	case MEDIA_BUS_FMT_META_16:
+@@ -39,6 +41,7 @@ unsigned int ipu6_isys_mbus_code_to_bpp(u32 code)
+ 	case MEDIA_BUS_FMT_SRGGB10_1X10:
+ 	case MEDIA_BUS_FMT_META_10:
+ 		return 10;
++	case MEDIA_BUS_FMT_Y8_1X8:
+ 	case MEDIA_BUS_FMT_SBGGR8_1X8:
+ 	case MEDIA_BUS_FMT_SGBRG8_1X8:
+ 	case MEDIA_BUS_FMT_SGRBG8_1X8:
+@@ -54,10 +57,14 @@ unsigned int ipu6_isys_mbus_code_to_bpp(u32 code)
+ unsigned int ipu6_isys_mbus_code_to_mipi(u32 code)
+ {
+ 	switch (code) {
++    case MEDIA_BUS_FMT_META_8:
++        return MIPI_CSI2_DT_EMBEDDED_8B;
+ 	case MEDIA_BUS_FMT_RGB565_1X16:
+ 		return MIPI_CSI2_DT_RGB565;
+ 	case MEDIA_BUS_FMT_RGB888_1X24:
+ 		return MIPI_CSI2_DT_RGB888;
++	/* G300 depth uses 16-bit samples in YUV422 CSI-2 packets. */
++	case MEDIA_BUS_FMT_Y16_1X16:
+ 	case MEDIA_BUS_FMT_UYVY8_1X16:
+ 	case MEDIA_BUS_FMT_YUYV8_1X16:
+ 		return MIPI_CSI2_DT_YUV422_8B;
+@@ -76,6 +83,7 @@ unsigned int ipu6_isys_mbus_code_to_mipi(u32 code)
+ 	case MEDIA_BUS_FMT_SGRBG10_1X10:
+ 	case MEDIA_BUS_FMT_SRGGB10_1X10:
+ 		return MIPI_CSI2_DT_RAW10;
++	case MEDIA_BUS_FMT_Y8_1X8:
+ 	case MEDIA_BUS_FMT_SBGGR8_1X8:
+ 	case MEDIA_BUS_FMT_SGBRG8_1X8:
+ 	case MEDIA_BUS_FMT_SGRBG8_1X8:
+@@ -157,7 +165,7 @@ int ipu6_isys_subdev_set_fmt(struct v4l2_subdev *sd,
+ 	format->format.width = clamp(format->format.width, IPU6_ISYS_MIN_WIDTH,
+ 				     IPU6_ISYS_MAX_WIDTH);
+ 	format->format.height = clamp(format->format.height,
+-				      IPU6_ISYS_MIN_HEIGHT,
++                                      format->format.code == MEDIA_BUS_FMT_META_8 ? 1U : IPU6_ISYS_MIN_HEIGHT,
+ 				      IPU6_ISYS_MAX_HEIGHT);
+ 
+ 	for (i = 0; asd->supported_codes[i]; i++) {
+diff --git a/drivers/media/pci/intel/ipu6/ipu6-isys-video.c b/drivers/media/pci/intel/ipu6/ipu6-isys-video.c
+index 927d92ea9b5a3844913d5f22bab227ff187657bf..163943df2fb77ca3957d207eff77054ea0c39c7c 100644
+--- a/drivers/media/pci/intel/ipu6/ipu6-isys-video.c
++++ b/drivers/media/pci/intel/ipu6/ipu6-isys-video.c
+@@ -8,7 +8,9 @@
+ #include <linux/bug.h>
+ #include <linux/completion.h>
+ #include <linux/container_of.h>
++#include <linux/delay.h>
+ #include <linux/device.h>
++#include <linux/jiffies.h>
+ #include <linux/list.h>
+ #include <linux/math64.h>
+ #include <linux/minmax.h>
+@@ -17,10 +19,6 @@
+ #include <linux/pm_runtime.h>
+ #include <linux/spinlock.h>
+ #include <linux/string.h>
+-#ifdef CONFIG_VIDEO_INTEL_IPU6_ISYS_RESET
+-#include <linux/delay.h>
+-#endif
+-
+ #include <media/media-entity.h>
+ #include <media/v4l2-ctrls.h>
+ #include <media/v4l2-dev.h>
+@@ -39,6 +37,28 @@
+ #include "ipu6-isys-video.h"
+ #include "ipu6-platform-regs.h"
+ 
++/* Four 8-bit components: U Y0 V Y1 -> Y0 U Y1 V (selectors 1,0,3,2). */
++#define IPU6_G300_YUYV_REMAP 0xb1
++#define IPU6_META_FMT_G2XX v4l2_fourcc('G', '2', 'X', 'X')
++
++static bool ipu6_isys_g300_yuyv(bool camera_capture_nodes, u32 pixelformat,
++			       bool g300_upstream)
++{
++	return camera_capture_nodes && pixelformat == V4L2_PIX_FMT_YUYV &&
++	       g300_upstream;
++}
++
++static bool ipu6_isys_g300_upstream(struct media_pad *pad)
++{
++	struct v4l2_subdev *sd;
++
++	if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
++		return false;
++	sd = media_entity_to_v4l2_subdev(pad->entity);
++	return str_has_prefix(sd->name, "max9296a ") ||
++	       (sd->dev && device_property_read_bool(sd->dev, "orbbec,g300-max96712"));
++}
++
+ const struct ipu6_isys_pixelformat ipu6_isys_pfmts[] = {
+ 	{ V4L2_PIX_FMT_SBGGR12, 16, 12, MEDIA_BUS_FMT_SBGGR12_1X12,
+ 	  IPU6_FW_ISYS_FRAME_FORMAT_RAW16 },
+@@ -64,6 +84,8 @@ const struct ipu6_isys_pixelformat ipu6_isys_pfmts[] = {
+ 	  IPU6_FW_ISYS_FRAME_FORMAT_RAW8 },
+ 	{ V4L2_PIX_FMT_SRGGB8, 8, 8, MEDIA_BUS_FMT_SRGGB8_1X8,
+ 	  IPU6_FW_ISYS_FRAME_FORMAT_RAW8 },
++	{ V4L2_PIX_FMT_GREY, 8, 8, MEDIA_BUS_FMT_Y8_1X8,
++	  IPU6_FW_ISYS_FRAME_FORMAT_RAW8 },
+ 	{ V4L2_PIX_FMT_SBGGR12P, 12, 12, MEDIA_BUS_FMT_SBGGR12_1X12,
+ 	  IPU6_FW_ISYS_FRAME_FORMAT_RAW12 },
+ 	{ V4L2_PIX_FMT_SGBRG12P, 12, 12, MEDIA_BUS_FMT_SGBRG12_1X12,
+@@ -80,6 +102,9 @@ const struct ipu6_isys_pixelformat ipu6_isys_pfmts[] = {
+ 	  IPU6_FW_ISYS_FRAME_FORMAT_RAW10 },
+ 	{ V4L2_PIX_FMT_SRGGB10P, 10, 10, MEDIA_BUS_FMT_SRGGB10_1X10,
+ 	  IPU6_FW_ISYS_FRAME_FORMAT_RAW10 },
++	/* Preserve the existing ARL depth packing; only the public format changes. */
++	{ V4L2_PIX_FMT_Z16, 16, 16, MEDIA_BUS_FMT_Y16_1X16,
++	  IPU6_FW_ISYS_FRAME_FORMAT_YUYV},
+ 	{ V4L2_PIX_FMT_UYVY, 16, 16, MEDIA_BUS_FMT_UYVY8_1X16,
+ 	  IPU6_FW_ISYS_FRAME_FORMAT_UYVY},
+ 	{ V4L2_PIX_FMT_YUYV, 16, 16, MEDIA_BUS_FMT_YUYV8_1X16,
+@@ -88,7 +113,8 @@ const struct ipu6_isys_pixelformat ipu6_isys_pfmts[] = {
+ 	  IPU6_FW_ISYS_FRAME_FORMAT_RGB565 },
+ 	{ V4L2_PIX_FMT_BGR24, 24, 24, MEDIA_BUS_FMT_RGB888_1X24,
+ 	  IPU6_FW_ISYS_FRAME_FORMAT_RGBA888 },
+-	{ V4L2_META_FMT_GENERIC_8, 8, 8, MEDIA_BUS_FMT_META_8,
++	/* Orbbec metadata FourCC; retain the existing 8-bit transport. */
++	{ IPU6_META_FMT_G2XX, 8, 8, MEDIA_BUS_FMT_META_8,
+ 	  IPU6_FW_ISYS_FRAME_FORMAT_RAW8, true },
+ 	{ V4L2_META_FMT_GENERIC_CSI2_10, 10, 10, MEDIA_BUS_FMT_META_10,
+ 	  IPU6_FW_ISYS_FRAME_FORMAT_RAW10, true },
+@@ -195,6 +221,11 @@ static int ipu6_isys_vidioc_enum_fmt(struct file *file, void *fh,
+ 
+ 		f->flags = 0;
+ 		f->pixelformat = ipu6_isys_pfmts[i].pixelformat;
++		if (f->pixelformat == IPU6_META_FMT_G2XX) {
++			strscpy(f->description, "Orbbec G2XX metadata",
++				sizeof(f->description));
++			f->flags |= V4L2_FMT_FLAG_META_LINE_BASED;
++		}
+ 
+ 		return 0;
+ 	}
+@@ -228,11 +259,14 @@ static int ipu6_isys_vidioc_enum_framesizes(struct file *file, void *fh,
+ 	return -EINVAL;
+ }
+ 
++static void ipu6_isys_sync_g300_format(struct ipu6_isys_video *av);
++
+ static int ipu6_isys_vidioc_g_fmt_vid_cap(struct file *file, void *fh,
+ 				      struct v4l2_format *f)
+ {
+ 	struct ipu6_isys_video *av = video_drvdata(file);
+ 
++	ipu6_isys_sync_g300_format(av);
+ 	f->fmt.pix = av->pix_fmt;
+ 
+ 	return 0;
+@@ -257,7 +291,7 @@ static void ipu6_isys_try_fmt_cap(struct ipu6_isys_video *av, u32 type,
+ 
+ 	*format = pfmt->pixelformat;
+ 	*width = clamp(*width, IPU6_ISYS_MIN_WIDTH, IPU6_ISYS_MAX_WIDTH);
+-	*height = clamp(*height, IPU6_ISYS_MIN_HEIGHT, IPU6_ISYS_MAX_HEIGHT);
++	*height = clamp(*height, type == V4L2_BUF_TYPE_META_CAPTURE ? 1U : IPU6_ISYS_MIN_HEIGHT, IPU6_ISYS_MAX_HEIGHT);
+ 
+ 	if (pfmt->bpp != pfmt->bpp_packed)
+ 		*bytesperline = *width * DIV_ROUND_UP(pfmt->bpp, BITS_PER_BYTE);
+@@ -294,6 +328,75 @@ static void __ipu6_isys_vidioc_try_fmt_vid_cap(struct ipu6_isys_video *av,
+ 	f->fmt.pix.xfer_func = V4L2_XFER_FUNC_DEFAULT;
+ }
+ 
++static void ipu6_isys_follow_g300_format(struct ipu6_isys_video *av,
++					 struct v4l2_subdev *sd,
++					 const struct v4l2_mbus_framefmt *source)
++{
++	struct media_pad *upstream;
++	struct v4l2_format desired = {
++		.type = V4L2_BUF_TYPE_VIDEO_CAPTURE,
++		.fmt.pix = {
++			.width = source->width,
++			.height = source->height,
++		},
++	};
++	unsigned int i;
++
++	if (av->pix_fmt_user_set || vb2_is_busy(&av->aq.vbq))
++		return;
++
++	if (source->width == av->pix_fmt.width &&
++	    source->height == av->pix_fmt.height &&
++	    source->code == ipu6_isys_get_isys_format(
++		av->pix_fmt.pixelformat, 0)->code)
++		return;
++
++	upstream = media_pad_remote_pad_first(&sd->entity.pads[0]);
++	if (!ipu6_isys_g300_upstream(upstream))
++		return;
++
++	for (i = 0; i < ARRAY_SIZE(ipu6_isys_pfmts); i++) {
++		if (ipu6_isys_pfmts[i].is_meta ||
++		    ipu6_isys_pfmts[i].code != source->code)
++			continue;
++
++		desired.fmt.pix.pixelformat = ipu6_isys_pfmts[i].pixelformat;
++		__ipu6_isys_vidioc_try_fmt_vid_cap(av, &desired);
++		av->pix_fmt = desired.fmt.pix;
++		return;
++	}
++}
++
++/* Initialise the capture format before REQBUFS fixes the buffer size. */
++static void ipu6_isys_sync_g300_format(struct ipu6_isys_video *av)
++{
++	struct media_pad *source_pad;
++	struct v4l2_subdev_state *state;
++	struct v4l2_subdev *sd;
++	struct v4l2_mbus_framefmt *source;
++	u32 stream;
++
++	if (av->pix_fmt_user_set || vb2_is_busy(&av->aq.vbq))
++		return;
++
++	source_pad = media_pad_remote_pad_first(&av->pad);
++	if (!source_pad)
++		return;
++
++	sd = media_entity_to_v4l2_subdev(source_pad->entity);
++	state = v4l2_subdev_get_unlocked_active_state(sd);
++	if (!state)
++		return;
++
++	stream = ipu6_isys_get_src_stream_by_src_pad(sd, source_pad->index);
++	v4l2_subdev_lock_state(state);
++	source = v4l2_subdev_state_get_format(state, source_pad->index,
++					      stream);
++	if (source)
++		ipu6_isys_follow_g300_format(av, sd, source);
++	v4l2_subdev_unlock_state(state);
++}
++
+ static int ipu6_isys_vidioc_try_fmt_vid_cap(struct file *file, void *fh,
+ 					    struct v4l2_format *f)
+ {
+@@ -310,6 +413,15 @@ static int ipu6_isys_vidioc_try_fmt_vid_cap(struct file *file, void *fh,
+ static int __ipu6_isys_vidioc_try_fmt_meta_cap(struct ipu6_isys_video *av,
+ 					       struct v4l2_format *f)
+ {
++	const struct ipu6_isys_pixelformat *pfmt;
++
++	pfmt = ipu6_isys_get_isys_format(f->fmt.meta.dataformat, f->type);
++	if (pfmt->pixelformat == IPU6_META_FMT_G2XX) {
++		/* G300 emits one fixed 96-byte row, including for FourCC-only S_FMT. */
++		f->fmt.meta.width = 96;
++		f->fmt.meta.height = 1;
++	}
++
+ 	ipu6_isys_try_fmt_cap(av, f->type, &f->fmt.meta.dataformat,
+ 			      &f->fmt.meta.width, &f->fmt.meta.height,
+ 			      &f->fmt.meta.bytesperline,
+@@ -332,9 +444,13 @@ static int ipu6_isys_vidioc_s_fmt_vid_cap(struct file *file, void *fh,
+ 				      struct v4l2_format *f)
+ {
+ 	struct ipu6_isys_video *av = video_drvdata(file);
++	int ret;
+ 
+-	ipu6_isys_vidioc_try_fmt_vid_cap(file, fh, f);
++	ret = ipu6_isys_vidioc_try_fmt_vid_cap(file, fh, f);
++	if (ret)
++		return ret;
+ 	av->pix_fmt = f->fmt.pix;
++	av->pix_fmt_user_set = true;
+ 
+ 	return 0;
+ }
+@@ -366,6 +482,9 @@ static int ipu6_isys_vidioc_reqbufs(struct file *file, void *priv,
+ 	if (ret)
+ 		return ret;
+ 
++	if (p->type == V4L2_BUF_TYPE_VIDEO_CAPTURE)
++		ipu6_isys_sync_g300_format(av);
++
+ 	return vb2_ioctl_reqbufs(file, priv, p);
+ }
+ 
+@@ -420,6 +539,18 @@ static int link_validate(struct media_link *link)
+ 		goto unlock;
+ 	}
+ 
++	/* Pipeline validation includes idle links from the same G300 entity. */
++	ipu6_isys_follow_g300_format(av, s_sd, s_fmt);
++
++	/*
++	 * Do not fail stream start of one virtual channel because an idle
++	 * sibling capture node (for example the stereo IR peer after a
++	 * resolution switch) still holds an older user-selected format.
++	 */
++	if (!av->validating && !av->stream && !av->streaming &&
++	    !vb2_start_streaming_called(&av->aq.vbq))
++		goto out_ok;
++
+ 	code = ipu6_isys_get_isys_format(ipu6_isys_get_format(av), 0)->code;
+ 
+ 	if (s_fmt->width != ipu6_isys_get_frame_width(av) ||
+@@ -432,6 +563,7 @@ static int link_validate(struct media_link *link)
+ 		goto unlock;
+ 	}
+ 
++out_ok:
+ 	v4l2_subdev_unlock_state(s_state);
+ 
+ 	return 0;
+@@ -477,6 +609,8 @@ static int ipu6_isys_fw_pin_cfg(struct ipu6_isys_video *av,
+ 	int input_pins = cfg->nof_input_pins++;
+ 	int output_pins;
+ 	u32 src_stream;
++	struct media_pad *upstream;
++	bool use_soc, g300_yuyv;
+ 	int ret;
+ 
+ 	src_stream = ipu6_isys_get_src_stream_by_src_pad(sd, src_pad->index);
+@@ -494,6 +628,15 @@ static int ipu6_isys_fw_pin_cfg(struct ipu6_isys_video *av,
+ 		return ret;
+ 	}
+ 
++	/* G300 YUYV must pass through the formatter. MIPI pin capture stores
++	 * the incoming UYVY bytes unchanged regardless of output_pin->ft.
++	 * Keep Z16 on the original packet path to preserve depth samples.
++	 */
++	upstream = media_pad_remote_pad_first(&sd->entity.pads[0]);
++	g300_yuyv = ipu6_isys_g300_yuyv(isys->camera_capture_nodes,
++					pfmt->pixelformat, ipu6_isys_g300_upstream(upstream));
++	use_soc = pfmt->bpp != pfmt->bpp_packed || g300_yuyv;
++
+ 	input_pin = &cfg->input_pins[input_pins];
+ 	input_pin->input_res.width = fmt.width;
+ 	input_pin->input_res.height = fmt.height;
+@@ -502,9 +645,9 @@ static int ipu6_isys_fw_pin_cfg(struct ipu6_isys_video *av,
+ 	input_pin->mapped_dt = 0x40; /* invalid mipi data type */
+ 	input_pin->mipi_decompression = 0;
+ 	input_pin->capture_mode = IPU6_FW_ISYS_CAPTURE_MODE_REGULAR;
+-	input_pin->mipi_store_mode = pfmt->bpp == pfmt->bpp_packed ?
+-		IPU6_FW_ISYS_MIPI_STORE_MODE_DISCARD_LONG_HEADER :
+-		IPU6_FW_ISYS_MIPI_STORE_MODE_NORMAL;
++	input_pin->mipi_store_mode = use_soc ?
++		IPU6_FW_ISYS_MIPI_STORE_MODE_NORMAL :
++		IPU6_FW_ISYS_MIPI_STORE_MODE_DISCARD_LONG_HEADER;
+ 	input_pin->crop_first_and_last_lines = v4l2_crop.top & 1;
+ 
+ 	output_pins = cfg->nof_output_pins++;
+@@ -518,7 +661,7 @@ static int ipu6_isys_fw_pin_cfg(struct ipu6_isys_video *av,
+ 	output_pin->output_res.height = ipu6_isys_get_frame_height(av);
+ 
+ 	output_pin->stride = ipu6_isys_get_bytes_per_line(av);
+-	if (pfmt->bpp != pfmt->bpp_packed)
++	if (use_soc)
+ 		output_pin->pt = IPU6_FW_ISYS_PIN_TYPE_RAW_SOC;
+ 	else
+ 		output_pin->pt = IPU6_FW_ISYS_PIN_TYPE_MIPI;
+@@ -526,6 +669,7 @@ static int ipu6_isys_fw_pin_cfg(struct ipu6_isys_video *av,
+ 	output_pin->send_irq = 1;
+ 	memset(output_pin->ts_offsets, 0, sizeof(output_pin->ts_offsets));
+ 	output_pin->s2m_pixel_soc_pixel_remapping =
++		g300_yuyv ? IPU6_G300_YUYV_REMAP :
+ 		S2M_PIXEL_SOC_PIXEL_REMAPPING_FLAG_NO_REMAPPING;
+ 	output_pin->csi_be_soc_pixel_remapping =
+ 		CSI_BE_SOC_PIXEL_REMAPPING_FLAG_NO_REMAPPING;
+@@ -886,20 +1030,26 @@ static void calculate_stream_datarate(struct ipu6_isys_video *av)
+ 	struct video_stream_watermark *watermark = &av->watermark;
+ 	const struct ipu6_isys_pixelformat *pfmt =
+ 		ipu6_isys_get_isys_format(ipu6_isys_get_format(av), 0);
+-	u32 pages_per_line, pb_bytes_per_line, pixels_per_line, bytes_per_line;
++	u32 pixels_per_line, bytes_per_line, wire_bytes_per_line;
+ 	u64 line_time_ns, stream_data_rate;
+-	u16 shift, size;
+-
+-	shift = watermark->sram_gran_shift;
+-	size = watermark->sram_gran_size;
+ 
+ 	pixels_per_line = watermark->width + watermark->hblank;
+-	line_time_ns =  div_u64(pixels_per_line * NSEC_PER_SEC,
+-				watermark->pixel_rate);
+-	bytes_per_line = watermark->width * pfmt->bpp / 8;
+-	pages_per_line = DIV_ROUND_UP(bytes_per_line, size);
+-	pb_bytes_per_line = pages_per_line << shift;
+-	stream_data_rate = div64_u64(pb_bytes_per_line * 1000, line_time_ns);
++	line_time_ns = div_u64((u64)pixels_per_line * NSEC_PER_SEC,
++			       watermark->pixel_rate);
++	line_time_ns = max_t(u64, line_time_ns, 1);
++
++	bytes_per_line = watermark->width * pfmt->bpp / BITS_PER_BYTE;
++	wire_bytes_per_line = DIV_ROUND_UP(watermark->width * pfmt->bpp_packed,
++					   BITS_PER_BYTE);
++	/*
++	 * S2M/Pixel Buffer packs lines across 2KB GDA pages rather than
++	 * dedicating a whole page per line; charging full pages per line
++	 * inflates mem_open_threshold on narrow and multi-stream workloads.
++	 */
++	watermark->bytes_per_line = wire_bytes_per_line ?
++		min_t(u32, bytes_per_line, wire_bytes_per_line) :
++		bytes_per_line;
++	stream_data_rate = div64_u64((u64)bytes_per_line * 1000, line_time_ns);
+ 
+ 	watermark->stream_data_rate = stream_data_rate;
+ }
+@@ -920,6 +1070,7 @@ void ipu6_isys_update_stream_watermark(struct ipu6_isys_video *av, bool state)
+ 		mutex_unlock(&iwake_watermark->mutex);
+ 	} else {
+ 		av->watermark.stream_data_rate = 0;
++		av->watermark.bytes_per_line = 0;
+ 		mutex_lock(&iwake_watermark->mutex);
+ 		list_del(&av->watermark.stream_node);
+ 		mutex_unlock(&iwake_watermark->mutex);
+@@ -1077,6 +1228,168 @@ static u32 get_remote_pad_stream(struct media_pad *r_pad)
+ 	return stream_id;
+ }
+ 
++/*
++ * Best-effort drain of outstanding STREAM_CAPTURE buffers before FLUSH/CLOSE.
++ *
++ * Background (observed on this platform, GMSL streams with the full 8-buffer
++ * SDK queue): with driver-owned=8 at close we saw STREAM_FLUSH time out and
++ * STREAM_CLOSE return error 3 (IPU6_FW_ISYS_ERROR_DRIVER_INVALID_COMMAND_SEQUENCE),
++ * leaving the per-VC context poisoned so the next STREAM_OPEN also returned
++ * error 3 (-EIO in the driver, then TRY_FMT -EBUSY).  Pre-draining the
++ * outstanding captures before FLUSH/CLOSE avoids that; it mirrors what a
++ * userspace "drain then STREAMOFF" does (experiment Test B: 8/8 completed
++ * successfully; negative dmesg counts from that run are not relied upon).
++ *
++ * IMPORTANT - not a proven root cause, and not a complete fix:
++ *  - The exact firmware reject condition is not confirmed.  With driver-owned=7
++ *    we observed up to 10 FLUSH timeouts while CLOSE still succeeded, so the
++ *    firmware does NOT reject CLOSE on any outstanding capture in general.
++ *    The true firmware-outstanding count and the exact condition need kernel
++ *    side STREAM_CAPTURE / PIN_DATA_READY counters plus firmware confirmation.
++ *  - "8 frames take ~267 ms at 30 fps" is only a rough estimate, not a
++ *    confirmed root cause.
++ *  - If the drain times out (sensor stops producing, link error, lost
++ *    PIN_DATA_READY...) we still proceed into the previous FLUSH/CLOSE path and
++ *    may still hit error 3, and the stream may still be left poisoned.  A full
++ *    driver-side fix additionally has to surface the result, mark (source, VC)
++ *    POISONED on CLOSE error 3 and refuse a direct re-OPEN until a controlled
++ *    teardown/reset.  This function only makes the common stop path cleaner.
++ *
++ * Locking: must be called with stream->mutex held (every caller of
++ * ipu6_isys_video_set_streaming(..., 0) does), which also prevents buf_queue()
++ * from submitting new captures while we wait.  The PIN_DATA_READY handler only
++ * needs aq->lock, so it keeps returning buffers while we sleep.  Note this
++ * drains every IPU6 stream (not only GMSL) and, while it does not block frame
++ * delivery of other VCs, it does block other VCs' stream open/close because
++ * the global isys->stream_mutex is held by the caller.
++ *
++ * Returns true if all outstanding captures were returned, false on timeout.
++ */
++static bool ipu6_isys_stream_drain_active(struct ipu6_isys_stream *stream)
++{
++	struct device *dev = &stream->isys->adev->auxdev.dev;
++	struct ipu6_isys_queue *aq;
++	struct ipu6_isys_buffer *ib;
++	unsigned long flags, timeout, deadline, start;
++	unsigned int initial = 0, remaining = 0;
++	bool drained = false;
++
++	/* Count vb2 buffers on the driver's active lists as a conservative proxy
++	 * (upper bound) for firmware-outstanding buffers: a buffer is added to
++	 * aq->active before each STREAM_CAPTURE submit, so active is not the
++	 * firmware's own outstanding count. */
++	list_for_each_entry(aq, &stream->queues, node) {
++		spin_lock_irqsave(&aq->lock, flags);
++		list_for_each_entry(ib, &aq->active, head)
++			initial++;
++		spin_unlock_irqrestore(&aq->lock, flags);
++	}
++
++	if (!initial)
++		return true;
++
++	/* 500 ms per outstanding buffer, at least 3 s. */
++	timeout = max_t(unsigned long,
++			(unsigned long)IPU6_DRAIN_TIMEOUT_JIFFIES_PER_BUF *
++			initial, IPU6_DRAIN_TIMEOUT_JIFFIES_MIN);
++	deadline = jiffies + timeout;
++	start = jiffies;
++
++	dev_info(dev, "isys drain: start stream_handle=%u source=%s vc=%u "
++		 "initial_active=%u budget_ms=%u\n",
++		 stream->stream_handle, stream->source_entity->name, stream->vc,
++		 initial, jiffies_to_msecs(timeout));
++
++	while (time_before(jiffies, deadline)) {
++		bool empty = true;
++
++		list_for_each_entry(aq, &stream->queues, node) {
++			spin_lock_irqsave(&aq->lock, flags);
++			if (!list_empty(&aq->active))
++				empty = false;
++			spin_unlock_irqrestore(&aq->lock, flags);
++			if (!empty)
++				break;
++		}
++
++		if (empty) {
++			drained = true;
++			break;
++		}
++
++		usleep_range(1000, 2000);
++	}
++
++	if (!drained) {
++		list_for_each_entry(aq, &stream->queues, node) {
++			spin_lock_irqsave(&aq->lock, flags);
++			list_for_each_entry(ib, &aq->active, head)
++				remaining++;
++			spin_unlock_irqrestore(&aq->lock, flags);
++		}
++	}
++
++	if (drained)
++		dev_info(dev, "isys drain: done stream_handle=%u source=%s vc=%u "
++			 "initial_active=%u remaining_active=0 elapsed_ms=%u result=OK\n",
++			 stream->stream_handle, stream->source_entity->name,
++			 stream->vc, initial, jiffies_to_msecs(jiffies - start));
++	else
++		dev_warn(dev, "isys drain: TIMEOUT stream_handle=%u source=%s vc=%u "
++			 "initial_active=%u remaining_active=%u elapsed_ms=%u "
++			 "result=FAIL -> proceeding with FLUSH/CLOSE with captures "
++			 "still in flight (legacy path)\n",
++			 stream->stream_handle, stream->source_entity->name,
++			 stream->vc, initial, remaining,
++			 jiffies_to_msecs(jiffies - start));
++
++	return drained;
++}
++
++/* Arm companion metadata before image starts sending frames. */
++static int ipu6_isys_set_queue_streams(struct ipu6_isys_video *av, bool enable)
++{
++    struct ipu6_isys_queue *aq;
++    struct media_pad *pads[8];
++    unsigned int count = 0, i, done = 0;
++    int ret, first_error = 0;
++
++    list_for_each_entry(aq, &av->stream->queues, node) {
++        struct ipu6_isys_video *video = container_of(aq, struct ipu6_isys_video, aq);
++        if (count == ARRAY_SIZE(pads)) return -E2BIG;
++        pads[count] = media_pad_remote_pad_first(&video->pad);
++        if (!pads[count]) return -ENOLINK;
++        count++;
++    }
++    /* Higher source pads are the companion metadata queues. */
++    for (i = 0; i + 1 < count; i++) {
++        unsigned int j;
++        for (j = i + 1; j < count; j++)
++            if (pads[j]->index > pads[i]->index) {
++                struct media_pad *tmp = pads[i]; pads[i] = pads[j]; pads[j] = tmp;
++            }
++    }
++    for (i = 0; i < count; i++) {
++        struct media_pad *pad = pads[enable ? i : count - i - 1];
++        struct v4l2_subdev *sd = media_entity_to_v4l2_subdev(pad->entity);
++        u64 mask = BIT_ULL(get_remote_pad_stream(pad));
++        ret = enable ? v4l2_subdev_enable_streams(sd, pad->index, mask) :
++                       v4l2_subdev_disable_streams(sd, pad->index, mask);
++        if (ret && enable) goto rollback;
++        if (ret && !first_error) first_error = ret;
++        done++;
++    }
++    return first_error;
++rollback:
++    while (done) {
++        struct media_pad *pad = pads[--done];
++        struct v4l2_subdev *sd = media_entity_to_v4l2_subdev(pad->entity);
++        v4l2_subdev_disable_streams(sd, pad->index,
++                                   BIT_ULL(get_remote_pad_stream(pad)));
++    }
++    return ret;
++}
++
+ int ipu6_isys_video_set_streaming(struct ipu6_isys_video *av, int state,
+ 				  struct ipu6_isys_buffer_list *bl)
+ {
+@@ -1096,14 +1409,14 @@ int ipu6_isys_video_set_streaming(struct ipu6_isys_video *av, int state,
+ 	r_pad = media_pad_remote_pad_first(&av->pad);
+ 	r_stream = get_remote_pad_stream(r_pad);
+ 	if (!state) {
++		ipu6_isys_stream_drain_active(stream);
+ 		stop_streaming_firmware(av);
+ 
+ 		/* stop sub-device which connects with video */
+ 		dev_dbg(dev, "disable streams %s pad:%d mask:0x%llx for %s\n",
+ 			sd->name, r_pad->index, BIT_ULL(r_stream),
+ 			stream->source_entity->name);
+-		ret = v4l2_subdev_disable_streams(sd, r_pad->index,
+-						  BIT_ULL(r_stream));
++		ret = ipu6_isys_set_queue_streams(av, false);
+ 		if (ret) {
+ 			dev_err(dev, "disable streams %s failed with %d\n",
+ 				sd->name, ret);
+@@ -1122,8 +1435,7 @@ int ipu6_isys_video_set_streaming(struct ipu6_isys_video *av, int state,
+ 		dev_dbg(dev, "enable streams %s pad: %d mask:0x%llx for %s\n",
+ 			sd->name, r_pad->index, BIT_ULL(r_stream),
+ 			stream->source_entity->name);
+-		ret = v4l2_subdev_enable_streams(sd, r_pad->index,
+-						 BIT_ULL(r_stream));
++		ret = ipu6_isys_set_queue_streams(av, true);
+ 		if (ret) {
+ 			dev_err(dev, "enable streams %s failed with %d\n",
+ 				sd->name, ret);
+@@ -1137,6 +1449,7 @@ int ipu6_isys_video_set_streaming(struct ipu6_isys_video *av, int state,
+ 
+ out_media_entity_stop_streaming_firmware:
+ 	stop_streaming_firmware(av);
++	close_streaming_firmware(av);
+ 
+ 	return ret;
+ }
+@@ -1322,11 +1635,13 @@ int ipu6_isys_setup_video(struct ipu6_isys_video *av,
+ 		return ret;
+ 	}
+ 
++	av->validating = true;
+ 	pipeline = media_entity_pipeline(&av->vdev.entity);
+ 	if (!pipeline)
+ 		ret = video_device_pipeline_alloc_start(&av->vdev);
+ 	else
+ 		ret = video_device_pipeline_start(&av->vdev, pipeline);
++	av->validating = false;
+ 	if (ret < 0) {
+ 		dev_dbg(dev, "media pipeline start failed\n");
+ 		return ret;
+@@ -1348,7 +1663,7 @@ int ipu6_isys_setup_video(struct ipu6_isys_video *av,
+  * is expected to assign isys field and set the name of the video
+  * device.
+  */
+-int ipu6_isys_video_init(struct ipu6_isys_video *av)
++int ipu6_isys_video_init(struct ipu6_isys_video *av, int node_nr)
+ {
+ 	struct v4l2_format format = {
+ 		.type = V4L2_BUF_TYPE_VIDEO_CAPTURE,
+@@ -1366,15 +1681,23 @@ int ipu6_isys_video_init(struct ipu6_isys_video *av)
+ 	};
+ 	int ret;
+ 
++	if (node_nr >= 128) {
++		format_meta.fmt.meta.width = 96;
++		format_meta.fmt.meta.height = 1;
++	}
+ 	mutex_init(&av->mutex);
+ 	av->vdev.device_caps = V4L2_CAP_STREAMING | V4L2_CAP_IO_MC |
+ 			       V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_META_CAPTURE;
++	if (node_nr >= 128)
++		av->vdev.device_caps &= ~V4L2_CAP_VIDEO_CAPTURE;
+ 	av->vdev.vfl_dir = VFL_DIR_RX;
+ 
+ 	ret = ipu6_isys_queue_init(&av->aq);
+ 	if (ret)
+ 		goto out_free_watermark;
+ 
++	if (node_nr >= 128)
++		av->aq.vbq.type = V4L2_BUF_TYPE_META_CAPTURE;
+ 	av->pad.flags = MEDIA_PAD_FL_SINK | MEDIA_PAD_FL_MUST_CONNECT;
+ 	ret = media_entity_pads_init(&av->vdev.entity, 1, &av->pad);
+ 	if (ret)
+@@ -1391,6 +1714,7 @@ int ipu6_isys_video_init(struct ipu6_isys_video *av)
+ 
+ 	__ipu6_isys_vidioc_try_fmt_vid_cap(av, &format);
+ 	av->pix_fmt = format.fmt.pix;
++	av->pix_fmt_user_set = false;
+ 	__ipu6_isys_vidioc_try_fmt_meta_cap(av, &format_meta);
+ 	av->meta_fmt = format_meta.fmt.meta;
+ #ifdef CONFIG_VIDEO_INTEL_IPU6_ISYS_RESET
+@@ -1402,7 +1726,7 @@ int ipu6_isys_video_init(struct ipu6_isys_video *av)
+ 	set_bit(V4L2_FL_USES_V4L2_FH, &av->vdev.flags);
+ 	video_set_drvdata(&av->vdev, av);
+ 
+-	ret = video_register_device(&av->vdev, VFL_TYPE_VIDEO, -1);
++	ret = video_register_device(&av->vdev, VFL_TYPE_VIDEO, node_nr);
+ 	if (ret)
+ 		goto out_media_entity_cleanup;
+ 
+diff --git a/drivers/media/pci/intel/ipu6/ipu6-isys-video.h b/drivers/media/pci/intel/ipu6/ipu6-isys-video.h
+index 5fa16439047c3bfd26e520414a6f1b133ff15328..9c3ee75c43bb8a8a6e64174aff7250504ed23b13 100644
+--- a/drivers/media/pci/intel/ipu6/ipu6-isys-video.h
++++ b/drivers/media/pci/intel/ipu6/ipu6-isys-video.h
+@@ -83,6 +83,7 @@ struct video_stream_watermark {
+ 	u32 frame_rate;
+ 	u64 pixel_rate;
+ 	u64 stream_data_rate;
++	u32 bytes_per_line;
+ 	u16 sram_gran_shift;
+ 	u16 sram_gran_size;
+ 	struct list_head stream_node;
+@@ -95,11 +96,15 @@ struct ipu6_isys_video {
+ 	struct media_pad pad;
+ 	struct video_device vdev;
+ 	struct v4l2_pix_format pix_fmt;
++	bool pix_fmt_user_set;
++	bool validating;
+ 	struct v4l2_meta_format meta_fmt;
+ 	struct ipu6_isys *isys;
+ 	struct ipu6_isys_csi2 *csi2;
+ 	struct ipu6_isys_stream *stream;
+ 	unsigned int streaming;
++	/* Successful sensor pre_streamon, paired at pipeline cleanup. */
++	struct v4l2_subdev *prepared_sensor;
+ 	struct video_stream_watermark watermark;
+ 	u32 source_stream;
+ 	u8 vc;
+@@ -128,7 +133,7 @@ int ipu6_isys_fw_open(struct ipu6_isys *isys);
+ void ipu6_isys_fw_close(struct ipu6_isys *isys);
+ int ipu6_isys_setup_video(struct ipu6_isys_video *av,
+ 			  struct media_entity **source_entity, int *nr_queues);
+-int ipu6_isys_video_init(struct ipu6_isys_video *av);
++int ipu6_isys_video_init(struct ipu6_isys_video *av, int node_nr);
+ void ipu6_isys_video_cleanup(struct ipu6_isys_video *av);
+ void ipu6_isys_put_stream(struct ipu6_isys_stream *stream);
+ struct ipu6_isys_stream *
+diff --git a/drivers/media/pci/intel/ipu6/ipu6-isys.c b/drivers/media/pci/intel/ipu6/ipu6-isys.c
+index 415ff067e65edc988b132bb612623910b1feca60..b32a5abfd0e125658fed6db063ea6732dc510913 100644
+--- a/drivers/media/pci/intel/ipu6/ipu6-isys.c
++++ b/drivers/media/pci/intel/ipu6/ipu6-isys.c
+@@ -102,6 +102,11 @@ enum ltr_did_type {
+ 	LTR_TYPE_MAX
+ };
+ 
++/* Enable on older G300 SSDTs without the camera-capture-nodes property. */
++static bool camera_capture_nodes;
++module_param(camera_capture_nodes, bool, 0444);
++MODULE_PARM_DESC(camera_capture_nodes, "Register capture nodes for attached G300 cameras");
++
+ #define ISYS_PM_QOS_VALUE	300
+ #if IS_ENABLED(CONFIG_INTEL_IPU_ACPI)
+ /*
+@@ -453,6 +458,9 @@ static int isys_csi2_create_media_links(struct ipu6_isys *isys)
+ 	unsigned int i, j;
+ 	int ret;
+ 
++	if (isys->camera_capture_nodes)
++		return 0;
++
+ #if IS_ENABLED(CONFIG_INTEL_IPU_ACPI)
+ 	/*
+ 	 * Here is somewhat a workaround, let each platform decide
+@@ -509,7 +517,69 @@ static void isys_unregister_video_devices(struct ipu6_isys *isys)
+ 
+ 	for (i = 0; i < csi2_pdata->nports; i++)
+ 		for (j = 0; j < NR_OF_CSI2_SRC_PADS; j++)
+-			ipu6_isys_video_cleanup(&isys->csi2[i].av[j]);
++			if (video_is_registered(&isys->csi2[i].av[j].vdev))
++				ipu6_isys_video_cleanup(&isys->csi2[i].av[j]);
++}
++
++static int isys_register_capture(struct ipu6_isys *isys, unsigned int port,
++				 unsigned int slot, bool image_only)
++{
++	struct ipu6_isys_csi2 *csi2 = &isys->csi2[port];
++	struct ipu6_isys_video *av = &csi2->av[slot];
++	int node_nr = port * 8 + slot;
++
++	/* Reserve 64..127 for third/fourth image groups. Nodes >=128 are EMB. */
++	if (slot >= 8)
++		node_nr += image_only ? 64 - 8 : 128 - 8;
++
++	snprintf(av->vdev.name, sizeof(av->vdev.name),
++		 IPU6_ISYS_ENTITY_PREFIX " ISYS Capture %u",
++		 node_nr);
++	av->isys = isys;
++	av->csi2 = csi2;
++	av->aq.vbq.buf_struct_size = sizeof(struct ipu6_isys_video_buffer);
++	/* Keep the historical minor as a preference on sparse G300 graphs. */
++	return ipu6_isys_video_init(av, isys->camera_capture_nodes ?
++				    node_nr : -1);
++}
++
++/* The camera graph worker serializes requests and calls after ACTIVE routes
++ * and formats have been configured. A reconnect tears down this ISYS instance.
++ */
++int ipu6_isys_register_capture_pads(struct ipu6_isys_csi2 *csi2, u32 mask)
++{
++	unsigned int slot;
++	int ret;
++
++	if (!csi2->isys->camera_capture_nodes)
++		return 0;
++	if (!mask || mask & ~GENMASK(NR_OF_CSI2_SRC_PADS - 1, 0))
++		return -EINVAL;
++
++	for (slot = 0; slot < NR_OF_CSI2_SRC_PADS; slot++) {
++		struct ipu6_isys_video *av = &csi2->av[slot];
++		struct media_pad *src = &csi2->asd.sd.entity.pads[CSI2_PAD_SRC + slot];
++
++		if (!(mask & BIT(slot)))
++			continue;
++		if (!video_is_registered(&av->vdev)) {
++			ret = isys_register_capture(csi2->isys, csi2->port, slot,
++						    !(mask & GENMASK(7, 0)));
++			if (ret)
++				return ret;
++		}
++		mutex_lock(&csi2->isys->media_dev.graph_mutex);
++		ret = 0;
++		if (!media_entity_find_link(src, &av->pad))
++			ret = media_create_pad_link(src->entity, src->index,
++						    &av->vdev.entity, 0,
++						    MEDIA_LNK_FL_ENABLED);
++		mutex_unlock(&csi2->isys->media_dev.graph_mutex);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
+ }
+ 
+ static int isys_register_video_devices(struct ipu6_isys *isys)
+@@ -524,6 +594,9 @@ static int isys_register_video_devices(struct ipu6_isys *isys)
+ 	unsigned int i, j;
+ 	int ret;
+ 
++	if (isys->camera_capture_nodes)
++		return 0;
++
+ #if IS_ENABLED(CONFIG_INTEL_IPU_ACPI)
+ 	/*
+ 	 * Here is somewhat a workaround, let each platform decide
+@@ -554,16 +627,7 @@ static int isys_register_video_devices(struct ipu6_isys *isys)
+ 			continue;
+ #endif
+ 		for (j = 0; j < NR_OF_CSI2_SRC_PADS; j++) {
+-			struct ipu6_isys_video *av = &isys->csi2[i].av[j];
+-
+-			snprintf(av->vdev.name, sizeof(av->vdev.name),
+-				 IPU6_ISYS_ENTITY_PREFIX " ISYS Capture %u",
+-				 i * NR_OF_CSI2_SRC_PADS + j);
+-			av->isys = isys;
+-			av->aq.vbq.buf_struct_size =
+-				sizeof(struct ipu6_isys_video_buffer);
+-
+-			ret = ipu6_isys_video_init(av);
++			ret = isys_register_capture(isys, i, j, false);
+ 			if (ret)
+ 				goto fail;
+ 		}
+@@ -572,11 +636,7 @@ static int isys_register_video_devices(struct ipu6_isys *isys)
+ 	return 0;
+ 
+ fail:
+-	while (i--) {
+-		while (j--)
+-			ipu6_isys_video_cleanup(&isys->csi2[i].av[j]);
+-		j = NR_OF_CSI2_SRC_PADS;
+-	}
++	isys_unregister_video_devices(isys);
+ 
+ 	return ret;
+ }
+@@ -820,27 +880,33 @@ static void set_iwake_ltrdid(struct ipu6_isys *isys, u16 ltr, u16 did,
+ 	writel(fc.value, isp->base + IPU6_BUTTRESS_FABIC_CONTROL);
+ }
+ 
++/*
++ * CSI_FE Transfer FIFO / S2M buffering tolerates ~30-32 lines waiting for
++ * DRAM open across tested line widths (424..2560 B/line) on ARL ISYS. Keep
++ * GDA_MEMOPEN_THRESHOLD within 24 lines of the narrowest active stream.
++ */
++#define IPU6_MAX_IWAKE_MEMOPEN_LINES	24
++
++/* Narrow RAW8 streams can still overflow at stream start with memopen=7. */
++#define IPU6_IWAKE_NARROW_LINE_LIMIT	848
++
+ /*
+  * Driver may clear register GDA_ENABLE_IWAKE before FW configures the
+  * stream for debug purpose. Otherwise driver should not access this register.
+  */
+-static void enable_iwake(struct ipu6_isys *isys, bool enable)
++static void enable_iwake_locked(struct ipu6_isys *isys, bool enable)
+ {
+ 	struct isys_iwake_watermark *iwake_watermark = &isys->iwake_watermark;
+ 	int ret;
+ 
+-	mutex_lock(&iwake_watermark->mutex);
++	lockdep_assert_held(&iwake_watermark->mutex);
+ 
+-	if (iwake_watermark->iwake_enabled == enable) {
+-		mutex_unlock(&iwake_watermark->mutex);
++	if (iwake_watermark->iwake_enabled == enable)
+ 		return;
+-	}
+ 
+ 	ret = set_iwake_register(isys, GDA_ENABLE_IWAKE_INDEX, enable);
+ 	if (!ret)
+ 		iwake_watermark->iwake_enabled = enable;
+-
+-	mutex_unlock(&iwake_watermark->mutex);
+ }
+ 
+ void update_watermark_setting(struct ipu6_isys *isys)
+@@ -854,6 +920,8 @@ void update_watermark_setting(struct ipu6_isys *isys)
+ 	struct list_head *stream_node;
+ 	u64 isys_pb_datarate_mbs = 0;
+ 	u32 mem_open_threshold = 0;
++	u32 min_bytes_per_line = 0;
++	u32 safe_memopen = 0;
+ 	struct ltr_did ltrdid;
+ 	u64 threshold_bytes;
+ 	u32 max_sram_size;
+@@ -863,35 +931,37 @@ void update_watermark_setting(struct ipu6_isys *isys)
+ 	max_sram_size = isys->pdata->ipdata->max_sram_size;
+ 
+ 	mutex_lock(&iwake_watermark->mutex);
+-	if (iwake_watermark->force_iwake_disable) {
+-		set_iwake_ltrdid(isys, 0, 0, LTR_IWAKE_OFF);
+-		set_iwake_register(isys, GDA_IRQ_CRITICAL_THRESHOLD_INDEX,
+-				   CRITICAL_THRESHOLD_IWAKE_DISABLE);
+-		goto unlock_exit;
++	if (iwake_watermark->force_iwake_disable)
++		goto disable_iwake;
++
++	list_for_each(stream_node, &iwake_watermark->video_list) {
++		p_watermark = list_entry(stream_node,
++					 struct video_stream_watermark,
++					 stream_node);
++		isys_pb_datarate_mbs += p_watermark->stream_data_rate;
++		if (p_watermark->bytes_per_line)
++			min_bytes_per_line = min_bytes_per_line ?
++				min_t(u32, min_bytes_per_line,
++				      p_watermark->bytes_per_line) :
++				p_watermark->bytes_per_line;
+ 	}
+ 
+-	if (list_empty(&iwake_watermark->video_list)) {
+-		isys_pb_datarate_mbs = 0;
+-	} else {
+-		list_for_each(stream_node, &iwake_watermark->video_list) {
+-			p_watermark = list_entry(stream_node,
+-						 struct video_stream_watermark,
+-						 stream_node);
+-			isys_pb_datarate_mbs += p_watermark->stream_data_rate;
+-		}
+-	}
+-	mutex_unlock(&iwake_watermark->mutex);
++	if (!isys_pb_datarate_mbs)
++		goto disable_iwake;
++
++	/* The conservative path also avoids the observed start transition error. */
++	if (isys->pdata->ipdata->enhanced_iwake && min_bytes_per_line &&
++	    min_bytes_per_line <= IPU6_IWAKE_NARROW_LINE_LIMIT)
++		goto disable_iwake;
+ 
+-	if (!isys_pb_datarate_mbs) {
+-		enable_iwake(isys, false);
+-		set_iwake_ltrdid(isys, 0, 0, LTR_IWAKE_OFF);
+-		mutex_lock(&iwake_watermark->mutex);
+-		set_iwake_register(isys, GDA_IRQ_CRITICAL_THRESHOLD_INDEX,
+-				   CRITICAL_THRESHOLD_IWAKE_DISABLE);
+-		goto unlock_exit;
++	if (isys->pdata->ipdata->enhanced_iwake && min_bytes_per_line) {
++		safe_memopen = (IPU6_MAX_IWAKE_MEMOPEN_LINES *
++				min_bytes_per_line) >> shift;
++		if (!safe_memopen)
++			goto disable_iwake;
+ 	}
+ 
+-	enable_iwake(isys, true);
++	enable_iwake_locked(isys, true);
+ 	calc_fill_time_us = max_sram_size / isys_pb_datarate_mbs;
+ 
+ 	if (isys->pdata->ipdata->enhanced_iwake) {
+@@ -923,7 +993,6 @@ void update_watermark_setting(struct ipu6_isys *isys)
+ 	iwake_threshold = max_t(u32, 1, threshold_bytes >> shift);
+ 	iwake_threshold = min_t(u32, iwake_threshold, max_sram_size);
+ 
+-	mutex_lock(&iwake_watermark->mutex);
+ 	if (isys->pdata->ipdata->enhanced_iwake) {
+ 		set_iwake_register(isys, GDA_IWAKE_THRESHOLD_INDEX,
+ 				   DEFAULT_IWAKE_THRESHOLD);
+@@ -934,6 +1003,9 @@ void update_watermark_setting(struct ipu6_isys *isys)
+ 			     ISF_DMA_TOP_GDA_PROFERTY_PAGE_SIZE) ? 1 : 0;
+ 		mem_open_threshold = isys->pdata->ipdata->memopen_threshold;
+ 		mem_open_threshold = max_t(u32, mem_open_threshold, page_num);
++		if (safe_memopen)
++			mem_open_threshold = min_t(u32, mem_open_threshold,
++						   safe_memopen);
+ 		dev_dbg(dev, "mem_open_threshold: %u\n", mem_open_threshold);
+ 		set_iwake_register(isys, GDA_MEMOPEN_THRESHOLD_INDEX,
+ 				   mem_open_threshold);
+@@ -955,6 +1027,13 @@ void update_watermark_setting(struct ipu6_isys *isys)
+ 	       isys->adev->isp->base + REG_PKGC_PMON_CFG);
+ 	writel(VAL_PKGC_PMON_CFG_START,
+ 	       isys->adev->isp->base + REG_PKGC_PMON_CFG);
++	goto unlock_exit;
++
++disable_iwake:
++	enable_iwake_locked(isys, false);
++	set_iwake_ltrdid(isys, 0, 0, LTR_IWAKE_OFF);
++	set_iwake_register(isys, GDA_IRQ_CRITICAL_THRESHOLD_INDEX,
++			   CRITICAL_THRESHOLD_IWAKE_DISABLE);
+ unlock_exit:
+ 	mutex_unlock(&iwake_watermark->mutex);
+ }
+@@ -992,6 +1071,7 @@ static int isys_notifier_bound(struct v4l2_async_notifier *notifier,
+ 		container_of(notifier, struct ipu6_isys, notifier);
+ 	struct sensor_async_sd *s_asd =
+ 		container_of(asc, struct sensor_async_sd, asc);
++	int src_pad;
+ 	int ret;
+ 
+ 	if (s_asd->csi2.port >= isys->pdata->ipdata->csi2.nports) {
+@@ -1008,8 +1088,13 @@ static int isys_notifier_bound(struct v4l2_async_notifier *notifier,
+ 
+ 	dev_dbg(&isys->adev->auxdev.dev, "bind %s nlanes is %d port is %d\n",
+ 		sd->name, s_asd->csi2.nlanes, s_asd->csi2.port);
++	src_pad = media_entity_get_fwnode_pad(&sd->entity, asc->match.fwnode,
++					      MEDIA_PAD_FL_SOURCE);
++	if (src_pad < 0)
++		src_pad = -1;
++
+ 	ret = isys_complete_ext_device_registration(isys, sd,
+-						    asc->match.src_pad,
++						    src_pad,
+ 						    &s_asd->csi2);
+ 	if (ret)
+ 		return ret;
+@@ -1103,6 +1188,8 @@ static int isys_register_devices(struct ipu6_isys *isys)
+ 	struct pci_dev *pdev = isys->adev->isp->pdev;
+ 	int ret;
+ 
++	isys->camera_capture_nodes = camera_capture_nodes ||
++		device_property_present(&pdev->dev, "orbbec,camera-capture-nodes");
+ 	isys->media_dev.dev = dev;
+ 	media_device_pci_init(&isys->media_dev,
+ 			      pdev, IPU6_MEDIA_DEV_MODEL_NAME);
+@@ -1292,6 +1379,7 @@ static int alloc_fw_msg_bufs(struct ipu6_isys *isys, int amount)
+ 		if (!addr)
+ 			break;
+ 		addr->dma_addr = dma_addr;
++		addr->capture_owner = NULL;
+ 
+ 		spin_lock_irqsave(&isys->listlock, flags);
+ 		list_add(&addr->head, &isys->framebuflist);
+@@ -1354,8 +1442,10 @@ void ipu6_cleanup_fw_msg_bufs(struct ipu6_isys *isys)
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&isys->listlock, flags);
+-	list_for_each_entry_safe(fwmsg, fwmsg0, &isys->framebuflist_fw, head)
++	list_for_each_entry_safe(fwmsg, fwmsg0, &isys->framebuflist_fw, head) {
++		fwmsg->capture_owner = NULL;
+ 		list_move(&fwmsg->head, &isys->framebuflist);
++	}
+ 	spin_unlock_irqrestore(&isys->listlock, flags);
+ }
+ 
+@@ -1606,6 +1696,23 @@ static u32 resp_type_to_index(int type)
+ 	return  ARRAY_SIZE(fw_msg) - 1;
+ }
+ 
++/* A successful CLOSE_ACK also retires captures cancelled by FLUSH. */
++static void reclaim_closed_captures(struct ipu6_isys_stream *stream)
++{
++	struct ipu6_isys *isys = stream->isys;
++	struct isys_fw_msgs *msg, *next;
++	unsigned long flags;
++
++	spin_lock_irqsave(&isys->listlock, flags);
++	list_for_each_entry_safe(msg, next, &isys->framebuflist_fw, head) {
++		if (msg->capture_owner != stream)
++			continue;
++		msg->capture_owner = NULL;
++		list_move(&msg->head, &isys->framebuflist);
++	}
++	spin_unlock_irqrestore(&isys->listlock, flags);
++}
++
+ static int isys_isr_one(struct ipu6_bus_device *adev)
+ {
+ 	struct ipu6_isys *isys = ipu6_bus_get_drvdata(adev);
+@@ -1666,6 +1773,8 @@ static int isys_isr_one(struct ipu6_bus_device *adev)
+ 		complete(&stream->stream_open_completion);
+ 		break;
+ 	case IPU6_FW_ISYS_RESP_TYPE_STREAM_CLOSE_ACK:
++		if (!resp->error_info.error)
++			reclaim_closed_captures(stream);
+ 		complete(&stream->stream_close_completion);
+ 		break;
+ 	case IPU6_FW_ISYS_RESP_TYPE_STREAM_START_ACK:
+@@ -1685,7 +1794,8 @@ static int isys_isr_one(struct ipu6_bus_device *adev)
+ 		 * firmware only release the capture msg until software
+ 		 * get pin_data_ready event
+ 		 */
+-		ipu6_put_fw_msg_buf(ipu6_bus_get_drvdata(adev), resp->buf_id);
++		if (stream->nr_output_pins == 1)
++			ipu6_put_fw_msg_buf(isys, resp->buf_id);
+ 		if (resp->pin_id < IPU6_ISYS_OUTPUT_PINS &&
+ 		    stream->output_pins[resp->pin_id].pin_ready)
+ 			stream->output_pins[resp->pin_id].pin_ready(stream,
+diff --git a/drivers/media/pci/intel/ipu6/ipu6-isys.h b/drivers/media/pci/intel/ipu6/ipu6-isys.h
+index 4c7ba6eab3446ea5ddf29b1104ae88f10d698d39..37854b415327408863f2cf0dd413d0d8405b70c0 100644
+--- a/drivers/media/pci/intel/ipu6/ipu6-isys.h
++++ b/drivers/media/pci/intel/ipu6/ipu6-isys.h
+@@ -167,6 +167,7 @@ struct ipu6_isys {
+ 			     bool on);
+ 
+ 	struct ipu6_isys_csi2 *csi2;
++	bool camera_capture_nodes;
+ 
+ 	struct pm_qos_request pm_qos;
+ 	spinlock_t listlock;	/* Protect framebuflist */
+@@ -187,6 +188,10 @@ struct isys_fw_msgs {
+ 		struct ipu6_fw_isys_frame_buff_set_abi frame;
+ 		struct ipu6_fw_isys_stream_cfg_data_abi stream;
+ 	} fw_msg;
++	/* Host bookkeeping for multi-pin captures, protected by listlock. */
++	struct ipu6_isys_stream *capture_owner;
++	unsigned long pending_pins;
++	bool release_seen;
+ 	struct list_head head;
+ 	dma_addr_t dma_addr;
+ };
+diff --git a/include/media/ipu-acpi-pdata.h b/include/media/ipu-acpi-pdata.h
+index 4c754e98ded6d98a0dd579537d0b1190d2d28867..c7d65546eb1cc41a44f4af3cbde59801468875ef 100644
+--- a/include/media/ipu-acpi-pdata.h
++++ b/include/media/ipu-acpi-pdata.h
+@@ -1,5 +1,8 @@
+ /* SPDX-License-Identifier: GPL-2.0 */
+ /* Copyright (C) 2023-2025 Intel Corporation */
++#ifndef MEDIA_IPU_ACPI_PDATA_H
++#define MEDIA_IPU_ACPI_PDATA_H
++
+ #include <linux/interrupt.h>
+ #include <media/ipu-acpi.h>
+ #include <media/v4l2-mediabus.h>
+@@ -92,3 +95,5 @@ struct serdes_local {
+ 	/* counter for total deser connected */
+ 	unsigned int deser_num;
+ };
++
++#endif /* MEDIA_IPU_ACPI_PDATA_H */
+diff --git a/include/media/ipu6-capture-pads.h b/include/media/ipu6-capture-pads.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c5f0815423409c6aced9bb5ecd5a4051b19a1dd6
+--- /dev/null
++++ b/include/media/ipu6-capture-pads.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef MEDIA_IPU6_CAPTURE_PADS_H
++#define MEDIA_IPU6_CAPTURE_PADS_H
++
++/* Kernel-only subdev core.command. Argument: u32 mask, bit 0 = source pad 1. */
++#define IPU6_ISYS_REGISTER_CAPTURE_PADS 0x49505501
++
++#endif
+diff --git a/include/media/ipu6-stream-desc.h b/include/media/ipu6-stream-desc.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e34ddb537d6193bbb68fc3c92c0923a2ae519cf5
+--- /dev/null
++++ b/include/media/ipu6-stream-desc.h
+@@ -0,0 +1,17 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef MEDIA_IPU6_STREAM_DESC_H
++#define MEDIA_IPU6_STREAM_DESC_H
++
++#include <linux/types.h>
++#include <media/v4l2-subdev.h>
++
++/* Kernel-only core.command: query one logical stream and its EMB companion.
++ * This does not change the standard frame descriptor ABI or its array size.
++ */
++#define IPU6_ISYS_GET_STREAM_FRAME_DESC 0x49505502
++struct ipu6_isys_stream_frame_desc {
++    u32 pad;
++    u32 stream;
++    struct v4l2_mbus_frame_desc desc;
++};
++#endif
