@@ -68,9 +68,12 @@ bash make_package_g300_driver.sh --kernel 6.17.0-14-generic
 TGPIO 运行依赖 BIOS 和物理同步接线。Secure Boot 需信任本机 DKMS 签名后加载模块。
 
 ## 源码
-主仓库基线为 8c83b94a7649f45cfe976c6d42d89662a060019a，IPU6 为 504893c3bd71240742be6430a6a46e1f5176a01f，IPU7 为 44bbc2de71fe5e7a5a7124d4c5e5900e70e13736。
-- [Intel 上游](https://github.com/intel/Intel-MIPI-CSI-Camera-Reference-Driver)
-- [Orbbec 平台仓库](https://github.com/orbbec/MIPI_Camera_Platform_Driver)
+
+| Intel 上游仓库 | 基线提交 |
+|---|---|
+| [Intel-MIPI-CSI-Camera-Reference-Driver](https://github.com/intel/Intel-MIPI-CSI-Camera-Reference-Driver) | `8c83b94a7649f45cfe976c6d42d89662a060019a` |
+| [ipu6-drivers](https://github.com/intel/ipu6-drivers) | `504893c3bd71240742be6430a6a46e1f5176a01f` |
+| [ipu7-drivers](https://github.com/intel/ipu7-drivers) | `44bbc2de71fe5e7a5a7124d4c5e5900e70e13736` |
 
 ## 历史驱动包
 

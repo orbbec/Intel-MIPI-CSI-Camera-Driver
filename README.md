@@ -72,13 +72,11 @@ Before packaging manually, confirm that `iasl -v` reports `20260408`. Steps 03 a
 
 ## Source revisions
 
-| Repository | Pinned commit |
+| Intel upstream repository | Pinned commit |
 |---|---|
-| Intel main driver | `8c83b94a7649f45cfe976c6d42d89662a060019a` |
-| IPU6 | `504893c3bd71240742be6430a6a46e1f5176a01f` |
-| IPU7 | `44bbc2de71fe5e7a5a7124d4c5e5900e70e13736` |
-
-[Intel upstream driver](https://github.com/intel/Intel-MIPI-CSI-Camera-Reference-Driver) · [Orbbec platform drivers](https://github.com/orbbec/MIPI_Camera_Platform_Driver)
+| [Intel-MIPI-CSI-Camera-Reference-Driver](https://github.com/intel/Intel-MIPI-CSI-Camera-Reference-Driver) | `8c83b94a7649f45cfe976c6d42d89662a060019a` |
+| [ipu6-drivers](https://github.com/intel/ipu6-drivers) | `504893c3bd71240742be6430a6a46e1f5176a01f` |
+| [ipu7-drivers](https://github.com/intel/ipu7-drivers) | `44bbc2de71fe5e7a5a7124d4c5e5900e70e13736` |
 
 ## Previous driver packages
 
