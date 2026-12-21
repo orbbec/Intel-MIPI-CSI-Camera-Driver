@@ -2,13 +2,20 @@
 
 [English](README.md) | 简体中文
 
-适用于 Ubuntu 24.04 x86_64，目标内核为 6.17.0-14-generic，解串器为 MAX9296A。
+## 支持平台
+
+| Intel 平台 | IPU | Git 分支 |
+|---|---|---|
+| Arrow Lake（ARL） | IPU6 | [master](https://github.com/orbbec/Intel-MIPI-CSI-Camera-Driver/tree/master)（默认） |
+| Panther Lake（PTL） | IPU7 | [PTL](https://github.com/orbbec/Intel-MIPI-CSI-Camera-Driver/tree/PTL) |
+
+本文档适用于 Intel ARL 平台，系统为 Ubuntu 24.04 x86_64，目标内核为 `6.17.0-14-generic`，解串器为 MAX9296A。PTL 用户请参阅 [PTL 分支安装指南](https://github.com/orbbec/Intel-MIPI-CSI-Camera-Driver/blob/PTL/README_CN.md)。
 
 ## 获取仓库
 
 ```bash
 cd ~
-git clone https://github.com/orbbec/Intel-MIPI-CSI-Camera-Driver.git Orbbec_G3xx_Intel_GMSL_ARL
+git clone -b master https://github.com/orbbec/Intel-MIPI-CSI-Camera-Driver.git Orbbec_G3xx_Intel_GMSL_ARL
 cd Orbbec_G3xx_Intel_GMSL_ARL
 ```
 

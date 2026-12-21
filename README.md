@@ -2,13 +2,20 @@
 
 English | [简体中文](README_CN.md)
 
-This guide covers the Orbbec G3xx driver for MAX9296A on Ubuntu 24.04 x86_64 with kernel `6.17.0-14-generic`.
+## Supported platforms
+
+| Intel platform | IPU | Git branch |
+|---|---|---|
+| Arrow Lake (ARL) | IPU6 | [master](https://github.com/orbbec/Intel-MIPI-CSI-Camera-Driver/tree/master) (default) |
+| Panther Lake (PTL) | IPU7 | [PTL](https://github.com/orbbec/Intel-MIPI-CSI-Camera-Driver/tree/PTL) |
+
+This guide covers Intel ARL systems with the MAX9296A deserializer running Ubuntu 24.04 x86_64 with kernel `6.17.0-14-generic`. For PTL systems, follow the [PTL installation guide](https://github.com/orbbec/Intel-MIPI-CSI-Camera-Driver/blob/PTL/README.md).
 
 ## Clone the repository
 
 ```bash
 cd ~
-git clone https://github.com/orbbec/Intel-MIPI-CSI-Camera-Driver.git Orbbec_G3xx_Intel_GMSL_ARL
+git clone -b master https://github.com/orbbec/Intel-MIPI-CSI-Camera-Driver.git Orbbec_G3xx_Intel_GMSL_ARL
 cd Orbbec_G3xx_Intel_GMSL_ARL
 ```
 
